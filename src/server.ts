@@ -16,6 +16,7 @@ const app = express();
 // not the proxy's single address. Set TRUST_PROXY_HOPS=0 when serving directly.
 app.set('trust proxy', Number(process.env.TRUST_PROXY_HOPS ?? 1));
 
+
 // ── Security ───────
 // ─────────────────────────────────────────────────────────
 app.use(helmet());
