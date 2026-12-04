@@ -6,6 +6,7 @@ import netparcelService, { CUSTOMS_EXPORT_REASONS, CUSTOMS_TAX_TYPES, DEFAULT_EX
 import emailService from '../services/email.service';
 import logger from '../utils/logger';
 import { tagRates, normalizeDeliveryDate } from '../utils/rate-display';
+import { shippingCharge } from '../utils/pricing';
 import { ownedShipment, requestError } from '../utils/shipment-access';
 import { stripe, checkStripeIntent, settlePayment } from '../services/payment.service';
 import { isPostalFormatValid } from '../utils/postal';
@@ -17,7 +18,8 @@ import { CANCELLATION_DISPATCH_FEE } from '../utils/company';
 // gets generated if the client never calls confirm-payment after paying.
 // Does not save() — caller is responsible for persisting.
 // netParcel lists every FedEx service (domestic, US and international) as "Drop-Off Only": a carrier
-// pickup cannot be arranged for them. The FedEx price is the same with or without pickup.
+// pickup cannot be arranged for them. netParcel can price FedEx differently with a pickup, so getRates always takes
+// the FedEx rows from a drop-off quote, which is also what bookShipment re-quotes.
 export const isDropOffOnlyService = (...names: unknown[]): boolean =>
   names.some(n => /^fedex\b/i.test(String(n ?? '').trim()));
 
@@ -104,8 +106,6 @@ const QUOTE_VALIDITY_DAYS: Record<'quick' | 'detailed', number> = {
   detailed: 60,
 };
 
-const MARKUP_RATE = parseFloat(process.env.RATE_MARKUP_PERCENT || '15') / 100;
-const applyMarkup = (price: number): number => parseFloat((price * (1 + MARKUP_RATE)).toFixed(2));
 
 // Normalized fingerprint of the inputs that define a quote — used to dedupe identical
 // re-quotes for the same user (same addresses/contact/package values) instead of
@@ -457,6 +457,23 @@ export const getRates = async (req: Request, res: Response, next: NextFunction) 
       npRates = await netparcelService.getRates(ratePayload);
       // Exclude netParcel's own generic/non-bookable "Preferred Pickup" placeholder rate (code 380000, no tariff)
       npRates = npRates.filter((r: any) => r.service_code !== '380000');
+      // FedEx cannot be picked up, and bookShipment always re-quotes it as drop-off. On some lanes netParcel prices a
+      // FedEx quote with pickup differently (tens of dollars), so a pickup quote would show a price the booking then
+      // rejects (409 RATE_CHANGED). When the customer asked for a pickup, take the FedEx rows from a drop-off quote.
+      if (pickupMethod === 'schedule_pickup' && npRates.some((r: any) => isDropOffOnlyService(r.service_name))) {
+        try {
+          const dropOffRates = await netparcelService.getRates({ rate: { ...ratePayload.rate, pick_up: { required: false } } });
+          const fedexDropOff = new Map<string, any>(dropOffRates
+            .filter((r: any) => isDropOffOnlyService(r.service_name))
+            .map((r: any) => [String(r.service_code), r]));
+          npRates = npRates.flatMap((r: any) => !isDropOffOnlyService(r.service_name) ? [r]
+            : fedexDropOff.has(String(r.service_code)) ? [fedexDropOff.get(String(r.service_code))] : []);
+        } catch (err: any) {
+          // Better to hide FedEx than to quote a price that cannot be booked.
+          logger.error('FedEx drop-off re-quote failed, hiding FedEx from the pickup quote:', err?.message || err);
+          npRates = npRates.filter((r: any) => !isDropOffOnlyService(r.service_name));
+        }
+      }
       // Purolator rejects Hold for Pickup with "signature not required" (netParcel's form refuses the whole quote), yet
       // the API still prices it. Drop Purolator for that combination rather than offer services that fail at booking.
       if (specialServices.holdForPickup && !specialServices.signatureRequired && !specialServices.adultSignature) {
@@ -486,7 +503,7 @@ export const getRates = async (req: Request, res: Response, next: NextFunction) 
         carrierName: r.service_name.split(' ')[0],
         serviceCode: r.service_code,
         serviceName: r.service_name,
-        totalCharge: applyMarkup(parseNpPrice(r.total_price)),
+        totalCharge: shippingCharge(parseNpPrice(r.total_price)),
         tariffPrice: parseNpPrice(r.tarriff_price || r.tariff_price || 0),
         currency: String(r.currency || 'CAD').trim().toUpperCase(),
         transitDays,

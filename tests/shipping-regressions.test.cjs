@@ -6,7 +6,7 @@ const vm = require('node:vm');
 const { execFileSync } = require('node:child_process');
 const ts = require('typescript');
 process.env.VERCEL = '1';
-process.env.RATE_MARKUP_PERCENT = '0';
+process.env.SHIPPING_MARKUP_PERCENT = '0'; process.env.SHIPPING_MIN_MARKUP = '0'; // pass-through so these tests exercise rate handling, not pricing
 require('../dist/utils/logger').default.silent = true;
 const service = require('../dist/services/netparcel.service').default;
 const Shipment = require('../dist/models/Shipment').default;
@@ -120,4 +120,33 @@ test('missing transit time is never invented and a same-day placeholder arrival 
   assert.equal(by('real').isFastest, true);
   assert.equal(frontend.exports.formatTransit(null), null);
   assert.equal(frontend.exports.formatTransit(1), '1 business day');
+});
+
+const pickupQuoteBody = { originPostal: 'M5V3A8', destinationPostal: 'V6B1A1', originCity: 'Toronto', destinationCity: 'Vancouver', packages: [parcel], pickupMethod: 'schedule_pickup' };
+const pickupAwareRates = payload => payload.rate.pick_up.required
+  ? [{ service_code: 'fx', service_name: 'FedEx Express Saver', total_price: '240.76', currency: 'CAD', transit_days: 7 },
+     { service_code: 'ups', service_name: 'UPS Standard', total_price: '98.83', currency: 'CAD', transit_days: 3 }]
+  : [{ service_code: 'fx', service_name: 'FedEx Express Saver', total_price: '198.95', currency: 'CAD', transit_days: 1 },
+     { service_code: 'ups', service_name: 'UPS Standard', total_price: '94.56', currency: 'CAD', transit_days: 3 }];
+test('a pickup quote prices FedEx as drop-off (so booking does not reject it) and other carriers with the pickup', async () => {
+  const calls = [];
+  service.getRates = async payload => { calls.push(payload.rate.pick_up.required); return pickupAwareRates(payload); };
+  const result = await invoke(controller.getRates, pickupQuoteBody);
+  assert.equal(result.status, 200);
+  assert.deepEqual(calls, [true, false]);
+  assert.equal(result.data.rates.find(r => r.serviceCode === 'fx').totalCharge, 198.95);
+  assert.equal(result.data.rates.find(r => r.serviceCode === 'ups').totalCharge, 98.83);
+  // A drop-off quote needs no second request.
+  calls.length = 0;
+  const dropOff = await invoke(controller.getRates, { ...pickupQuoteBody, pickupMethod: 'drop_off' });
+  assert.deepEqual(calls, [false]);
+  assert.equal(dropOff.data.rates.find(r => r.serviceCode === 'fx').totalCharge, 198.95);
+});
+test('FedEx is hidden from a pickup quote when its drop-off price cannot be fetched', async () => {
+  let n = 0;
+  service.getRates = async payload => { if (++n > 1) throw new Error('netParcel down'); return pickupAwareRates(payload); };
+  const result = await invoke(controller.getRates, pickupQuoteBody);
+  assert.equal(result.status, 200);
+  assert.equal(result.data.rates.some(r => r.serviceCode === 'fx'), false);
+  assert.equal(result.data.rates.find(r => r.serviceCode === 'ups').totalCharge, 98.83);
 });
