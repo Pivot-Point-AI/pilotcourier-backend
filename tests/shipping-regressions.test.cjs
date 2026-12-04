@@ -100,7 +100,7 @@ test('delivery date display is identical across timezones', () => {
   assert.equal(normalizeDeliveryDate('2026-09-30T00:00:00+05:00'), '2026-09-30');
 });
 
-test('missing transit time is never invented and a same-day placeholder arrival date is not shown', async () => {
+test('missing transit time is never invented and a same-day placeholder arrival date is hidden (no computed replacement)', async () => {
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Toronto' }).format(new Date());
   service.getRates = async () => [
     { service_code: 'none', service_name: 'UPS Worldwide Expedited', total_price: '100.00', currency: 'CAD' },
@@ -116,7 +116,7 @@ test('missing transit time is never invented and a same-day placeholder arrival 
   assert.equal(by('none').estimatedDelivery, '');
   assert.equal(by('zero').transitDays, null);
   assert.equal(by('placeholder').transitDays, 7);
-  assert.ok(by('placeholder').estimatedDelivery > today, 'placeholder date must be replaced by a later arrival day');
+  assert.equal(by('placeholder').estimatedDelivery, '', 'a placeholder date is hidden, never replaced by a computed one');
   assert.equal(by('real').isFastest, true);
   assert.equal(frontend.exports.formatTransit(null), null);
   assert.equal(frontend.exports.formatTransit(1), '1 business day');

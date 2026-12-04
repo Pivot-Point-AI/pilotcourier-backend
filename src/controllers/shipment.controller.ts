@@ -158,23 +158,13 @@ const calcTransitDays = (transitDays?: string | number, minDate?: string, maxDat
 };
 
 // NetParcel sometimes returns the ship date itself as the delivery date for services with a longer trip
-// (e.g. Purolator international "Nov 24" on Nov 24). That is a placeholder, not an arrival day. When we know the
-// real transit days we count them as business days from the ship date; otherwise we show no date.
-const addBusinessDays = (fromDay: string, days: number): string => {
-  const date = new Date(`${fromDay}T12:00:00Z`);
-  let left = days;
-  while (left > 0) {
-    date.setUTCDate(date.getUTCDate() + 1);
-    const dow = date.getUTCDay();
-    if (dow !== 0 && dow !== 6) left--;
-  }
-  return date.toISOString().slice(0, 10);
-};
-const resolveDeliveryDate = (rawDate: string, rawTransit: string | number | undefined, transitDays: number | null, baseDate: string): string => {
+// (e.g. Purolator international: date = ship date, transit_days 5-8). That is a placeholder, not an arrival day.
+// We never compute a replacement date: every delivery value comes from NetParcel. For a placeholder we show no date,
+// and the customer sees NetParcel's own transit_days ("6 business days") instead.
+const resolveDeliveryDate = (rawDate: string, rawTransit: string | number | undefined, baseDate: string): string => {
   const day = normalizeDeliveryDate(rawDate);
   const statedSameDay = rawTransit !== undefined && rawTransit !== null && parseInt(String(rawTransit), 10) === 0;
-  if (day !== baseDate || statedSameDay) return day;
-  return transitDays && transitDays > 1 ? addBusinessDays(baseDate, transitDays) : '';
+  return day === baseDate && !statedSameDay ? '' : day;
 };
 
 // P.O. Box, case postale, general delivery / poste restante. "Box" alone needs a number so "Boxwood Dr" passes.
@@ -496,7 +486,13 @@ export const getRates = async (req: Request, res: Response, next: NextFunction) 
     }
 
     const baseDate = shipDate || todayInToronto();
-    const normalized = npRates.map((r: any) => {
+    // A rate without a currency cannot be priced honestly, and we never assume one. Drop it and say so in the log.
+    const withCurrency = npRates.filter((r: any) => {
+      const ok = String(r.currency ?? '').trim() !== '';
+      if (!ok) logger.warn(`netParcel rate ${r.service_code} (${r.service_name}) has no currency; hidden from the quote.`);
+      return ok;
+    });
+    const normalized = withCurrency.map((r: any) => {
       const transitDays = calcTransitDays(r.transit_days, r.min_delivery_date, r.max_delivery_date, baseDate);
       return {
         carrierId: r.service_code,
@@ -505,9 +501,9 @@ export const getRates = async (req: Request, res: Response, next: NextFunction) 
         serviceName: r.service_name,
         totalCharge: shippingCharge(parseNpPrice(r.total_price)),
         tariffPrice: parseNpPrice(r.tarriff_price || r.tariff_price || 0),
-        currency: String(r.currency || 'CAD').trim().toUpperCase(),
+        currency: String(r.currency).trim().toUpperCase(),
         transitDays,
-        estimatedDelivery: resolveDeliveryDate(r.max_delivery_date || r.min_delivery_date || '', r.transit_days, transitDays, baseDate),
+        estimatedDelivery: resolveDeliveryDate(r.max_delivery_date || r.min_delivery_date || '', r.transit_days, baseDate),
         mode: r.mode, // 1=Express, 2=Ground
         dropOffOnly: isDropOffOnlyService(r.service_name),
       };
