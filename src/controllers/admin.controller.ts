@@ -3,21 +3,26 @@ import Shipment from '../models/Shipment';
 import User from '../models/User';
 import NewsletterSubscriber from '../models/NewsletterSubscriber';
 import emailService from '../services/email.service';
+import { asString, escapeRegex, clampInt } from '../utils/sanitize';
 
 // GET /api/admin/shipments
 export const getAllShipments = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const { page = 1, limit = 20, status, search } = req.query;
+    const { status } = req.query;
+    const page = clampInt(req.query.page, 1, 1, 100000);
+    const limit = clampInt(req.query.limit, 20, 1, 100);
+    const searchText = asString(req.query.search, 100);
 
     const query: any = {};
-    if (status && status !== 'all') query.status = status;
-    if (search) {
+    if (typeof status === 'string' && status && status !== 'all') query.status = status;
+    if (searchText) {
+      const pattern = escapeRegex(searchText);
       query.$or = [
-        { shipmentNumber: { $regex: search, $options: 'i' } },
-        { trackingNumber: { $regex: search, $options: 'i' } },
-        { guestEmail: { $regex: search, $options: 'i' } },
-        { 'shipper.name': { $regex: search, $options: 'i' } },
-        { 'recipient.name': { $regex: search, $options: 'i' } },
+        { shipmentNumber: { $regex: pattern, $options: 'i' } },
+        { trackingNumber: { $regex: pattern, $options: 'i' } },
+        { guestEmail: { $regex: pattern, $options: 'i' } },
+        { 'shipper.name': { $regex: pattern, $options: 'i' } },
+        { 'recipient.name': { $regex: pattern, $options: 'i' } },
       ];
     }
 
@@ -134,13 +139,16 @@ export const overridePrice = async (req: Request, res: Response, next: NextFunct
 // GET /api/admin/users
 export const getAllUsers = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const { page = 1, limit = 20, search } = req.query;
+    const page = clampInt(req.query.page, 1, 1, 100000);
+    const limit = clampInt(req.query.limit, 20, 1, 100);
+    const searchText = asString(req.query.search, 100);
     const query: any = { role: 'customer' };
-    if (search) {
+    if (searchText) {
+      const pattern = escapeRegex(searchText);
       query.$or = [
-        { email: { $regex: search, $options: 'i' } },
-        { firstName: { $regex: search, $options: 'i' } },
-        { lastName: { $regex: search, $options: 'i' } },
+        { email: { $regex: pattern, $options: 'i' } },
+        { firstName: { $regex: pattern, $options: 'i' } },
+        { lastName: { $regex: pattern, $options: 'i' } },
       ];
     }
 

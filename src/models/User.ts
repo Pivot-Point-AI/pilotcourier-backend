@@ -129,7 +129,9 @@ const UserSchema = new Schema<IUser>(
     email: {
       type: String, required: true, unique: true,
       lowercase: true, trim: true,
-      match: [/^\S+@\S+\.\S+$/, 'Please enter a valid email'],
+      // One mailbox only. The old /^\S+@\S+\.\S+$/ accepted "a@x.com,b@y.com", which nodemailer
+      // treats as two recipients (mail relay / phishing from our domain).
+      match: [/^[^\s@,;<>"'()[\]\\]+@[^\s@,;<>"'()[\]\\]+\.[^\s@,;<>"'()[\]\\]+$/, 'Please enter a valid email'],
     },
     phone: { type: String, required: true, trim: true },
     password: { type: String, required: true, minlength: 8, select: false },

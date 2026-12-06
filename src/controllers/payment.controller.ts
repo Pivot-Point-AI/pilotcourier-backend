@@ -30,8 +30,14 @@ export const createStripeIntent = async (req: Request, res: Response, next: Next
   } catch (error) { next(error); }
 };
 export const stripeWebhook = async (req: Request, res: Response) => {
+  // Never verify against an empty secret: a signature computed with '' would pass. Refuse instead.
+  const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET?.trim();
+  if (!webhookSecret) {
+    logger.error('STRIPE_WEBHOOK_SECRET is not set; rejecting Stripe webhook.');
+    return res.status(503).json({ success: false, message: 'Webhook is not configured.' });
+  }
   let event: Stripe.Event;
-  try { event = stripe.webhooks.constructEvent(req.body, req.headers['stripe-signature'] as string, process.env.STRIPE_WEBHOOK_SECRET || ''); }
+  try { event = stripe.webhooks.constructEvent(req.body, req.headers['stripe-signature'] as string, webhookSecret); }
   catch { return res.status(400).json({ success: false, message: 'Invalid webhook signature.' }); }
   try {
     if (event.type === 'payment_intent.succeeded') {

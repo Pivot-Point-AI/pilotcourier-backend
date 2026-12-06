@@ -5,21 +5,39 @@ import User from '../models/User';
 import SavedQuote from '../models/SavedQuote';
 import emailService from '../services/email.service';
 import logger from '../utils/logger';
+import { jwtSecret } from '../config/env';
+import { asString, isSingleEmail } from '../utils/sanitize';
 
 
 
 const generateToken = (userId: string, role: string): string => {
   return jwt.sign(
     { userId, role },
-    process.env.JWT_SECRET || 'fallback_secret',
-    { expiresIn: process.env.JWT_EXPIRES_IN || '7d' } as any
+    jwtSecret(),
+    { expiresIn: process.env.JWT_EXPIRES_IN || '7d', algorithm: 'HS256' } as any
   );
 };
 
 
 export const register = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const { firstName, lastName, email, phone, password } = req.body;
+    // Cast everything to plain strings: a JSON body can carry objects ({"$ne": ""}) that Mongo would treat as operators.
+    const firstName = asString(req.body?.firstName, 80);
+    const lastName = asString(req.body?.lastName, 80);
+    const email = asString(req.body?.email).toLowerCase();
+    const phone = asString(req.body?.phone, 40);
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
+    if (!firstName || !lastName || !phone) {
+      return res.status(400).json({ success: false, message: 'First name, last name and phone are required.' });
+    }
+    // Exactly one mailbox. "a@x.com,b@y.com" would otherwise be mailed to both recipients by the welcome email.
+    if (!isSingleEmail(email)) {
+      return res.status(400).json({ success: false, message: 'Please enter a valid email address.' });
+    }
+    if (password.length < 8 || password.length > 128) {
+      return res.status(400).json({ success: false, message: 'Password must be between 8 and 128 characters.' });
+    }
 
     const existing = await User.findOne({ email });
     if (existing) {
@@ -51,7 +69,11 @@ export const register = async (req: Request, res: Response, next: NextFunction) 
 
 export const login = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const { email, password } = req.body;
+    const email = asString(req.body?.email).toLowerCase();
+    const password = typeof req.body?.password === 'string' ? req.body.password.slice(0, 128) : '';
+    if (!email || !password) {
+      return res.status(400).json({ success: false, message: 'Email and password are required.' });
+    }
 
     const user = await User.findOne({ email }).select('+password');
     if (!user || !(await user.comparePassword(password))) {
@@ -84,11 +106,13 @@ export const login = async (req: Request, res: Response, next: NextFunction) => 
 // ── POST /api/auth/forgot-password ───────────────────────────────────────────
 export const forgotPassword = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const { email } = req.body;
+    const email = asString(req.body?.email).toLowerCase();
     const genericResponse = {
       success: true,
       message: 'If an account with that email exists, a password reset link has been sent.',
     };
+
+    if (!email) return res.json(genericResponse);
 
     const user = await User.findOne({ email });
     if (!user) return res.json(genericResponse);
@@ -110,12 +134,13 @@ export const forgotPassword = async (req: Request, res: Response, next: NextFunc
 // ── POST /api/auth/reset-password ────────────────────────────────────────────
 export const resetPassword = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const { token, password } = req.body;
+    const token = asString(req.body?.token, 200);
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
     if (!token || !password) {
       return res.status(400).json({ success: false, message: 'Token and new password are required.' });
     }
-    if (password.length < 8) {
-      return res.status(400).json({ success: false, message: 'Password must be at least 8 characters.' });
+    if (password.length < 8 || password.length > 128) {
+      return res.status(400).json({ success: false, message: 'Password must be between 8 and 128 characters.' });
     }
 
     const hashedToken = crypto.createHash('sha256').update(token).digest('hex');

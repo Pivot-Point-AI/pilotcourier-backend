@@ -216,7 +216,7 @@ class EmailService {
 
   async sendWelcomeEmail(email: string, firstName: string): Promise<void> {
     const content = `
-      <div class="greeting">Welcome to Pilot Courier, ${firstName}! 🎉</div>
+      <div class="greeting">Welcome to Pilot Courier, ${escapeHtml(firstName)}! 🎉</div>
       <p class="text">Your account has been created successfully. You can now access real-time rates from top carriers, book shipments, and track your packages — all in one place.</p>
       
       <a href="${process.env.FRONTEND_URL}/quote" class="btn">Get Your First Quote</a>
@@ -235,7 +235,7 @@ class EmailService {
   async sendPasswordResetEmail(email: string, firstName: string, resetUrl: string): Promise<void> {
     const content = `
       <div class="greeting">Reset your password</div>
-      <p class="text">Hi ${firstName}, we received a request to reset the password for your Pilot Courier account. Click the button below to choose a new password.</p>
+      <p class="text">Hi ${escapeHtml(firstName)}, we received a request to reset the password for your Pilot Courier account. Click the button below to choose a new password.</p>
 
       <a href="${resetUrl}" class="btn">Reset Password</a>
 

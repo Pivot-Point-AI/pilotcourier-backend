@@ -11,6 +11,7 @@ import { ownedShipment, requestError } from '../utils/shipment-access';
 import { stripe, checkStripeIntent, settlePayment } from '../services/payment.service';
 import { isPostalFormatValid } from '../utils/postal';
 import { CANCELLATION_DISPATCH_FEE } from '../utils/company';
+import { asString, escapeRegex, clampInt } from '../utils/sanitize';
 
 // Books the shipment with netParcel and attaches the returned label/tracking
 // number to the shipment doc. Used both by confirmPayment (synchronous, client-
@@ -698,11 +699,12 @@ export const trackShipment = async (req: Request, res: Response, next: NextFunct
     if (shipment?.netparcelOrderId) {
       try {
         const order = await netparcelService.getOrder(shipment.netparcelOrderId, trackingNumber);
+        // Public endpoint: pass through only what a recipient needs. NetParcel's `charges` are our wholesale cost
+        // and must never be returned here (price minus cost would reveal the margin on every shipment).
         liveTracking = {
           status: order?.status?.status_name,
           carrier: order?.service_name,
           trackingUrl: order?.tracking_url,
-          charges: order?.charges,
         };
       } catch {
         logger.warn('Live tracking unavailable for:', trackingNumber);
@@ -724,7 +726,8 @@ export const trackShipment = async (req: Request, res: Response, next: NextFunct
         trackingUrl: liveTracking?.trackingUrl || shipment?.labelUrl,
         shipper: shipment ? { city: shipment.shipper.city, province: shipment.shipper.province, country: shipment.shipper.country } : null,
         recipient: shipment ? { city: shipment.recipient.city, province: shipment.recipient.province, country: shipment.recipient.country } : null,
-        statusHistory: shipment?.statusHistory || [],
+        // Status and time only: `note` holds internal text (e.g. "Provider payment verified", admin notes).
+        statusHistory: (shipment?.statusHistory || []).map((e: any) => ({ status: e.status, timestamp: e.timestamp })),
         liveTracking,
       },
     });
@@ -861,17 +864,24 @@ const HISTORY_SORTS: Record<string, Record<string, 1 | -1>> = {
 export const getMyShipments = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const userId = new mongoose.Types.ObjectId((req as any).user.userId);
-    const { page = 1, limit = 10, status, excludeStatus, sortBy, search, dateFrom, dateTo } = req.query;
+    const { status, excludeStatus, sortBy, search, dateFrom, dateTo } = req.query;
+    // Clamp paging: an uncapped `limit` lets one request pull every shipment (and its label) in one go.
+    const page = clampInt(req.query.page, 1, 1, 100000);
+    const limit = clampInt(req.query.limit, 10, 1, 50);
 
     const query: any = { userId };
     if (typeof status === 'string' && status && status !== 'all') query.status = status;
     else if (typeof excludeStatus === 'string' && excludeStatus) query.status = { $ne: excludeStatus };
-    if (search) {
+    // `search` is user input: accept a plain string only and escape it, so neither {"$ne": ""} nor a
+    // catastrophic-backtracking pattern ever reaches Mongo.
+    const searchText = asString(search, 100);
+    if (searchText) {
+      const pattern = escapeRegex(searchText);
       query.$or = [
-        { shipmentNumber: { $regex: search, $options: 'i' } },
-        { trackingNumber: { $regex: search, $options: 'i' } },
-        { 'shipper.city': { $regex: search, $options: 'i' } },
-        { 'recipient.city': { $regex: search, $options: 'i' } },
+        { shipmentNumber: { $regex: pattern, $options: 'i' } },
+        { trackingNumber: { $regex: pattern, $options: 'i' } },
+        { 'shipper.city': { $regex: pattern, $options: 'i' } },
+        { 'recipient.city': { $regex: pattern, $options: 'i' } },
       ];
     }
     if (dateFrom || dateTo) {
@@ -882,8 +892,8 @@ export const getMyShipments = async (req: Request, res: Response, next: NextFunc
 
     const shipments = await Shipment.find(query)
       .sort(HISTORY_SORTS[String(sortBy)] || HISTORY_SORTS.createdAt_desc)
-      .skip((+page - 1) * +limit)
-      .limit(+limit)
+      .skip((page - 1) * limit)
+      .limit(limit)
       .lean();
 
     const total = await Shipment.countDocuments(query);
@@ -891,7 +901,7 @@ export const getMyShipments = async (req: Request, res: Response, next: NextFunc
     res.json({
       success: true,
       shipments,
-      pagination: { page: +page, limit: +limit, total, pages: Math.ceil(total / +limit) },
+      pagination: { page, limit, total, pages: Math.ceil(total / limit) },
     });
   } catch (error) {
     next(error);

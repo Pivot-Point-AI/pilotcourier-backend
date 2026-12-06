@@ -20,11 +20,48 @@ import { authenticate, optionalAuth, requireAdmin } from '../middleware/auth.mid
 
 const router = Router();
 
+// ── Auth rate limits ──────────────────────────────────────────────────────────
+// The global limiter (200 / 15 min) is far too loose for credential endpoints. Failed sign-ins are counted
+// per IP and, separately, per account, so one IP cannot guess passwords and a botnet cannot hammer one
+// account. After the limit the account is locked for the rest of the window (HTTP 429).
+const tooMany = (message: string) => ({ success: false, message });
+const emailKey = (req: any) => `acct:${String(req.body?.email ?? '').trim().toLowerCase().slice(0, 254)}`;
+
+const loginIpLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, max: 20, skipSuccessfulRequests: true,
+  standardHeaders: true, legacyHeaders: false,
+  message: tooMany('Too many sign-in attempts. Please try again in 15 minutes.'),
+});
+const loginAccountLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, max: 8, skipSuccessfulRequests: true,
+  keyGenerator: emailKey,
+  standardHeaders: true, legacyHeaders: false,
+  message: tooMany('Too many failed sign-in attempts for this account. Please try again in 15 minutes or reset your password.'),
+});
+const registerLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000, max: 10,
+  standardHeaders: true, legacyHeaders: false,
+  message: tooMany('Too many sign-up attempts. Please try again later.'),
+});
+// forgot/reset each send an email or burn a token guess, so keep them tight.
+const resetIpLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000, max: 10,
+  standardHeaders: true, legacyHeaders: false,
+  message: tooMany('Too many password reset requests. Please try again later.'),
+});
+const resetAccountLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000, max: 3,
+  keyGenerator: emailKey,
+  standardHeaders: true, legacyHeaders: false,
+  // Same body as a success so this cannot be used to tell which addresses are registered.
+  handler: (_req, res) => res.json({ success: true, message: 'If an account with that email exists, a password reset link has been sent.' }),
+});
+
 // ── Auth ──────────────────────────────────────────────────────────────────────
-router.post('/auth/register', register);
-router.post('/auth/login', login);
-router.post('/auth/forgot-password', forgotPassword);
-router.post('/auth/reset-password', resetPassword);
+router.post('/auth/register', registerLimiter, register);
+router.post('/auth/login', loginIpLimiter, loginAccountLimiter, login);
+router.post('/auth/forgot-password', resetIpLimiter, resetAccountLimiter, forgotPassword);
+router.post('/auth/reset-password', resetIpLimiter, resetPassword);
 router.get('/auth/me', authenticate, getMe);
 router.patch('/auth/profile', authenticate, updateProfile);
 router.patch('/auth/profile/full', authenticate, updateFullProfile);
