@@ -6,7 +6,7 @@ import netparcelService, { CUSTOMS_EXPORT_REASONS, CUSTOMS_TAX_TYPES, DEFAULT_EX
 import emailService from '../services/email.service';
 import logger from '../utils/logger';
 import { tagRates, normalizeDeliveryDate } from '../utils/rate-display';
-import { shippingCharge } from '../utils/pricing';
+import { shippingCharge, isDomesticShipment } from '../utils/pricing';
 import { ownedShipment, requestError } from '../utils/shipment-access';
 import { stripe, checkStripeIntent, settlePayment } from '../services/payment.service';
 import { isPostalFormatValid } from '../utils/postal';
@@ -486,20 +486,31 @@ export const getRates = async (req: Request, res: Response, next: NextFunction) 
     }
 
     const baseDate = shipDate || todayInToronto();
+    // Minimum markup is $10 inside Canada and $15 for international shipments.
+    const domesticShipment = isDomesticShipment(originCountry, destinationCountry);
     // A rate without a currency cannot be priced honestly, and we never assume one. Drop it and say so in the log.
     const withCurrency = npRates.filter((r: any) => {
       const ok = String(r.currency ?? '').trim() !== '';
       if (!ok) logger.warn(`netParcel rate ${r.service_code} (${r.service_name}) has no currency; hidden from the quote.`);
       return ok;
     });
-    const normalized = withCurrency.map((r: any) => {
+    // Never quote below NetParcel's own price: a rate whose charge is not a number, or is under the carrier
+    // cost, is hidden and logged instead of being offered to a customer.
+    const aboveCost = withCurrency.filter((r: any) => {
+      const cost = parseNpPrice(r.total_price);
+      const charge = shippingCharge(cost, domesticShipment);
+      const ok = Number.isFinite(cost) && Number.isFinite(charge) && charge >= cost;
+      if (!ok) logger.error(`Rate ${r.service_code} (${r.service_name}) hidden: charge ${charge} is below NetParcel cost ${cost}.`);
+      return ok;
+    });
+    const normalized = aboveCost.map((r: any) => {
       const transitDays = calcTransitDays(r.transit_days, r.min_delivery_date, r.max_delivery_date, baseDate);
       return {
         carrierId: r.service_code,
         carrierName: r.service_name.split(' ')[0],
         serviceCode: r.service_code,
         serviceName: r.service_name,
-        totalCharge: shippingCharge(parseNpPrice(r.total_price)),
+        totalCharge: shippingCharge(parseNpPrice(r.total_price), domesticShipment),
         tariffPrice: parseNpPrice(r.tarriff_price || r.tariff_price || 0),
         currency: String(r.currency).trim().toUpperCase(),
         transitDays,

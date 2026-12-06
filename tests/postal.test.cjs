@@ -37,9 +37,29 @@ test('provider timeout still uses fallback', async () => {
   assert.equal(r.data.province, 'MB');
 });
 test('exact result wins without fallback', async () => {
-  const r = await request('country=CA&postal=M5V3A8', [[{ address: { city: 'Toronto', 'ISO3166-2-lvl4': 'CA-ON' } }]]);
-  assert.equal(r.data.city, 'Toronto');
+  const r = await request('country=CA&postal=L5R3E7', [[{ address: { city: 'Mississauga', 'ISO3166-2-lvl4': 'CA-ON' } }]]);
+  assert.equal(r.data.city, 'Mississauga');
   assert.equal(r.calls.length, 1);
+});
+test('rural FSA uses the community in brackets (Altona, not the region)', async () => {
+  const r = await request('country=CA&postal=R0G0B3', [[], { places: [place('South Central Manitoba (Altona)', 'MB')] }]);
+  assert.equal(r.data.city, 'Altona');
+  assert.equal(r.data.province, 'MB');
+});
+test('Ottawa from the exact lookup is refined to the postal community (Kanata)', async () => {
+  const r = await request('country=CA&postal=K2M1H3', [[{ address: { city: 'Ottawa', 'ISO3166-2-lvl4': 'CA-ON' } }], { places: [place('Kanata (Bridlewood)', 'ON')] }]);
+  assert.equal(r.data.city, 'Kanata');
+  assert.equal(r.data.province, 'ON');
+});
+test('Toronto M2/M3 codes are North York; downtown Toronto stays Toronto', async () => {
+  const ny = await request('country=CA&postal=M2N0J6', [[{ address: { city: 'Toronto', 'ISO3166-2-lvl4': 'CA-ON' } }], { places: [place('Willowdale South', 'ON')] }]);
+  assert.equal(ny.data.city, 'North York');
+  const dt = await request('country=CA&postal=M5V3A8', [[{ address: { city: 'Toronto', 'ISO3166-2-lvl4': 'CA-ON' } }], { places: [place('Downtown Toronto (Rogers Centre)', 'ON')] }]);
+  assert.equal(dt.data.city, 'Toronto');
+});
+test('refinement failure keeps the exact city', async () => {
+  const r = await request('country=CA&postal=K2M1H3', [[{ address: { city: 'Ottawa', 'ISO3166-2-lvl4': 'CA-ON' } }], new Error('timeout')]);
+  assert.equal(r.data.city, 'Ottawa');
 });
 test('ambiguous FSA offers cities without choosing one', async () => {
   const r = await request('country=CA&postal=C0A0A4', [[], { places: [place('Hunter River', 'PE'), place('Montague', 'PE')] }]);

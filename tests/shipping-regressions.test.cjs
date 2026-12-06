@@ -6,7 +6,7 @@ const vm = require('node:vm');
 const { execFileSync } = require('node:child_process');
 const ts = require('typescript');
 process.env.VERCEL = '1';
-process.env.SHIPPING_MARKUP_PERCENT = '0'; process.env.SHIPPING_MIN_MARKUP = '0'; // pass-through so these tests exercise rate handling, not pricing
+process.env.SHIPPING_MARKUP_PERCENT = '0'; process.env.SHIPPING_MIN_MARKUP = '0'; process.env.SHIPPING_MIN_MARKUP_DOMESTIC = '0'; // pass-through so these tests exercise rate handling, not pricing
 require('../dist/utils/logger').default.silent = true;
 const service = require('../dist/services/netparcel.service').default;
 const Shipment = require('../dist/models/Shipment').default;

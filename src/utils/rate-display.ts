@@ -1,7 +1,7 @@
 interface DisplayRate {
   currency: string;
   totalCharge: number;
-  // null when the carrier gave no transit time. Such a rate is never "fastest" or "best value".
+  // null when the carrier gave no transit time. Such a rate is never "fastest".
   transitDays: number | null;
 }
 
@@ -13,16 +13,12 @@ export function tagRates<T extends DisplayRate>(rates: T[]) {
   return currencies.flatMap(currency => {
     const group = rates.filter(rate => rate.currency === currency)
       .sort((a, b) => a.totalCharge - b.totalCharge);
-    const timed = group.filter(rate => rate.transitDays !== null);
-    const best = timed.length
-      ? timed.reduce((a, b) =>
-        a.totalCharge / Math.max(a.transitDays as number, 1) < b.totalCharge / Math.max(b.transitDays as number, 1) ? a : b)
-      : null;
     return group.map((rate, index) => ({
       ...rate,
       isCheapest: index === 0,
       isFastest: rate.transitDays !== null && rate.transitDays === fastestDays,
-      isBestValue: rate === best,
+      // Best Value is the cheapest service in its currency (client rule), the same service as isCheapest.
+      isBestValue: index === 0,
     }));
   });
 }

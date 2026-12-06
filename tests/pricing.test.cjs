@@ -1,9 +1,44 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { shippingCharge } = require('../dist/utils/pricing');
+const { shippingCharge, isDomesticShipment } = require('../dist/utils/pricing');
 
 delete process.env.SHIPPING_MARKUP_PERCENT;
 delete process.env.SHIPPING_MIN_MARKUP;
+delete process.env.SHIPPING_MIN_MARKUP_DOMESTIC;
+
+test('domestic charge is NetParcel rate + MAX($10, 20% of the rate)', () => {
+  assert.equal(shippingCharge(37.48, true), 47.48);    // 20% = 7.50 -> $10 minimum (client example)
+  assert.equal(shippingCharge(101.17, true), 121.4);   // 20% = 20.23 -> 20% (client example)
+  assert.equal(shippingCharge(21.21, true), 31.21);    // envelope example
+  assert.equal(shippingCharge(50, true), 60);          // 20% = 10 exactly
+  assert.equal(shippingCharge(49.99, true), 59.99);    // 20% = 9.998 -> minimum applies
+  assert.equal(shippingCharge(100, true), 120);
+});
+
+test('international charge keeps the $15 minimum (client examples)', () => {
+  assert.equal(shippingCharge(28.34), 43.34);          // 20% = 5.67 -> $15
+  assert.equal(shippingCharge(41.41), 56.41);          // 20% = 8.28 -> $15
+  assert.equal(shippingCharge(57.0), 72);              // 20% = 11.40 -> $15
+  assert.equal(shippingCharge(76.1), 91.32);           // 20% = 15.22 -> 20%
+  assert.equal(shippingCharge(28.34, false), 43.34);
+});
+
+test('domestic means Canada to Canada only', () => {
+  assert.equal(isDomesticShipment('CA', 'CA'), true);
+  assert.equal(isDomesticShipment('ca', ' CA '), true);
+  assert.equal(isDomesticShipment('CA', 'US'), false);
+  assert.equal(isDomesticShipment('US', 'CA'), false);
+  assert.equal(isDomesticShipment('GB', 'GB'), false);
+  assert.equal(isDomesticShipment(undefined, 'CA'), false);
+});
+
+test('domestic minimum can be overridden by environment', () => {
+  process.env.SHIPPING_MIN_MARKUP_DOMESTIC = '4';
+  assert.equal(shippingCharge(10, true), 14);
+  process.env.SHIPPING_MIN_MARKUP_DOMESTIC = 'junk';
+  assert.equal(shippingCharge(10, true), 20);          // invalid -> falls back to $10
+  delete process.env.SHIPPING_MIN_MARKUP_DOMESTIC;
+});
 
 test('charge is NetParcel rate + MAX($15, 20% of the rate)', () => {
   assert.equal(shippingCharge(10), 25);          // 20% = 2 -> $15 minimum markup

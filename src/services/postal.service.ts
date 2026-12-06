@@ -51,6 +51,23 @@ function fallbackCity(place: any): string {
     .trim();
 }
 
+// Rural FSAs (second character 0) are named "Region (Community)" by GeoNames, e.g.
+// "South Central Manitoba (Altona)". The community is the city a customer expects.
+const REGION_LABEL = /\b(Manitoba|Saskatchewan|Alberta|Ontario|Quebec|British Columbia|Nova Scotia|New Brunswick|Newfoundland|Labrador|Prince Edward Island|Yukon|Northwest Territories|Nunavut|Central|North|South|East|West|Northern|Southern|Eastern|Western|Interlake|Parkland|Region|Rural|County)\b/i;
+function communityName(place: any, compactPostal: string): string {
+  const raw = String(place['place name'] || '');
+  const m = raw.match(/^(.*?)\s*\(([^)]*)\)\s*$/);
+  if (m && compactPostal[1] === '0' && REGION_LABEL.test(m[1])) {
+    const communities = m[2].split('/').map(part => part.trim()).filter(Boolean);
+    if (communities.length === 1) return communities[0];
+  }
+  return fallbackCity(place);
+}
+
+// OpenStreetMap returns the amalgamated city for these (Kanata -> Ottawa, North York -> Toronto), but
+// the postal community is what carriers and customers use, so these are refined from the FSA database.
+const AMALGAMATED_CITIES = new Set(['ottawa', 'toronto']);
+
 // The ZIP database holds the USPS mailing city, which carriers check against the
 // ZIP. Nominatim often has only the county (90001 → Los Angeles County) or a
 // neighbouring municipality (60601 → Riverside Township instead of Chicago).
@@ -98,13 +115,22 @@ export async function lookupPostal(country: string, postal: string): Promise<Pos
         province: provinceCode(country, a), source: 'nominatim' };
     }
   } catch { /* A timeout or provider outage must still allow the fallback. */ }
-  if (country !== 'CA' || (exact.city && exact.province)) return exact;
+  if (country !== 'CA') return exact;
+  const complete = Boolean(exact.city && exact.province);
+  const refine = complete && AMALGAMATED_CITIES.has(exact.city.toLowerCase());
+  if (complete && !refine) return exact;
   try {
     const response = await fetch(`https://api.zippopotam.us/CA/${compact.slice(0, 3)}`, { signal: AbortSignal.timeout(4000) });
     if (!response.ok) return exact;
     const data = await response.json() as any;
     const places: any[] = Array.isArray(data.places) ? data.places : [];
-    const cities = [...new Set(places.map(fallbackCity).filter(Boolean))];
+    const cities = [...new Set(places.map(p => communityName(p, compact)).filter(Boolean))];
+    if (refine) {
+      // Toronto's M2x and M3x areas are all North York (the FSA database lists neighbourhoods such as Willowdale).
+      const community = exact.city.toLowerCase() === 'toronto' && /^M[23]/.test(compact) ? 'North York'
+        : cities.length === 1 ? cities[0] : exact.city;
+      return { ...exact, city: community, source: 'nominatim+zippopotam-fsa' };
+    }
     const provinces = [...new Set(places.map(p => String(p['state abbreviation'] || '')).filter(Boolean))];
     return { city: exact.city || (cities.length === 1 ? cities[0] : ''),
       province: exact.province || (provinces.length === 1 ? provinces[0] : ''), approximate: true, source: 'zippopotam-fsa', ...(cities.length > 1 ? { cities } : {}) };
