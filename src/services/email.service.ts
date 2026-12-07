@@ -127,9 +127,12 @@ class EmailService {
       <p class="text"><strong>Cancellation Policy:</strong> Full refund if cancelled same day and documents unused. After 24 hours or pickup, written request required. $${CANCELLATION_DISPATCH_FEE.toFixed(2)} fee if cancelled on driver arrival.</p>
     `;
 
-    const attachments = shipment.labelBase64
+    const attachments: NonNullable<EmailOptions['attachments']> = shipment.labelBase64
       ? [{ filename: `label-${shipment.shipmentNumber}.pdf`, content: shipment.labelBase64, encoding: 'base64', contentType: 'application/pdf' }]
       : [];
+    for (const [index, doc] of (shipment.documents || []).entries()) {
+      attachments.push({ filename: `${String(doc.name).replace(/[^\w.-]+/g, '_')}-${shipment.shipmentNumber}-${index + 1}.pdf`, content: doc.base64, encoding: 'base64', contentType: 'application/pdf' });
+    }
 
     await this.send({
       to: email,

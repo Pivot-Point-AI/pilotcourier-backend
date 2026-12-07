@@ -615,3 +615,29 @@ test('a missing second address line is sent as an empty string, not null (null p
   assert.equal(sent.ship.origin.address2, '');
   assert.equal(sent.ship.destination.address2, 'Suite 5');
 });
+
+// ── who receives the label email ────────────────────────────────────────────
+test('a signed-in customer gets the label email at their account address, never at the recipient', async () => {
+  const s = owned();
+  s.recipient.email = 'recipient@example.com';
+  s.guestEmail = undefined;
+  const claimed = Object.assign(s, {labelBase64: 'TEFCRUw=', documents: [{name: 'customs_invoice', base64: 'RE9D'}]});
+  stub(Shipment, 'findOneAndUpdate', async () => claimed);
+  stub(claimed, 'save', async () => claimed);
+  stub(carrier, 'createShipment', async () => ({order_id: 5, master_tracking_num: 'T5', documents: []}));
+  stub(User, 'findById', () => ({select: async () => ({email: 'owner@example.com'})}));
+  const sent = [];
+  stub(emailService, 'sendBookingConfirmation', async (to) => { sent.push(to); });
+  await payment.settlePayment(claimed, 'stripe', 'pi_owned');
+  assert.deepEqual(sent, ['owner@example.com']);
+});
+
+test('the confirmation email attaches the label and every stored document', async () => {
+  let mail;
+  stub(emailService, 'send', async (options) => { mail = options; });
+  const s = paid(owned());
+  s.documents = [{name: 'customs_invoice', base64: 'RE9D'}];
+  await emailService.sendBookingConfirmation('owner@example.com', s);
+  assert.equal(mail.to, 'owner@example.com');
+  assert.deepEqual(mail.attachments.map((a) => a.content), ['TEFCRUw=', 'RE9D']);
+});

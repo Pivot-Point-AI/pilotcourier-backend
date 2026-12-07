@@ -1,4 +1,5 @@
 import Stripe from 'stripe';
+import User from '../models/User';
 import Shipment, { IShipment } from '../models/Shipment';
 import { requestError } from '../utils/shipment-access';
 import logger from '../utils/logger';
@@ -79,8 +80,12 @@ export async function settlePayment(shipment: IShipment, method: 'stripe' | 'pay
         await emailService.sendGuestReceipt(claimed.guestEmail, claimed, recoveryUrl(claimed._id, token));
       }
     } else {
-      const email = claimed.guestEmail || claimed.recipient.email;
+      // The label belongs to the customer who paid, so it goes to their own account address. It is never mailed to
+      // the recipient (netParcel already sends the recipient its own delivery notice).
+      const owner = claimed.userId ? await User.findById(claimed.userId).select('email') : null;
+      const email = owner?.email || claimed.guestEmail;
       if (email) await emailService.sendBookingConfirmation(email, claimed, claimed.guestPhone);
+      else logger.warn(`No account email to send the confirmation for shipment ${claimed._id}`);
     }
   } catch (error) { logger.warn('Booking confirmation email failed', error); }
   return claimed;
