@@ -6,6 +6,8 @@ import { ownedShipment, payableShipment, requestError } from '../utils/shipment-
 import { intentOwnerMarker } from '../utils/guest';
 import { stripe, toMinorUnits, paypalAmount, requirePayable, checkStripeIntent, checkPayPalCapture, settlePayment } from '../services/payment.service';
 import logger from '../utils/logger';
+import { paypalBase, paypalHeaders } from '../services/paypal';
+import { ownOrigin, intentBelongsToThisSite, refundOrphanIntent } from '../services/refund.service';
 
 async function reserveMethod(shipment: any, method: 'stripe' | 'paypal') {
   requirePayable(shipment);
@@ -23,7 +25,7 @@ export const createStripeIntent = async (req: Request, res: Response, next: Next
       ? await stripe.paymentIntents.retrieve(shipment.payment.stripeIntentId)
       : await stripe.paymentIntents.create({
         amount: toMinorUnits(shipment.payment.amount, shipment.payment.currency), currency: shipment.payment.currency.toLowerCase(),
-        metadata: { shipmentId: String(shipment._id), userId: intentOwnerMarker(shipment), shipmentNumber: shipment.shipmentNumber },
+        metadata: { shipmentId: String(shipment._id), userId: intentOwnerMarker(shipment), shipmentNumber: shipment.shipmentNumber, origin: ownOrigin() },
         automatic_payment_methods: { enabled: true },
       }, { idempotencyKey: `shipment-${shipment._id}-stripe` });
     const bound = await Shipment.updateOne({ _id: shipment._id, status: 'pending_payment', 'payment.status': 'pending' }, { $set: { 'payment.stripeIntentId': pi.id } });
@@ -31,6 +33,55 @@ export const createStripeIntent = async (req: Request, res: Response, next: Next
     res.json({ success: true, clientSecret: pi.client_secret, intentId: pi.id, amount: shipment.payment.amount, currency: shipment.payment.currency });
   } catch (error) { next(error); }
 };
+/** Tells the support inbox about a payment that needs a person. Never throws. */
+async function alertOps(subject: string, lines: string[]) {
+  try { await (await import('../services/email.service')).default.sendOpsAlert(subject, lines); }
+  catch (error) { logger.warn('Ops alert email failed', error); }
+}
+
+/**
+ * A card payment succeeded. Settle the booking it belongs to; if that booking cannot be fulfilled (deleted,
+ * cancelled, or paid another way) give the money back instead of keeping it, and tell staff either way.
+ */
+export async function handleSucceededIntent(pi: Stripe.PaymentIntent): Promise<'ignored' | 'settled' | 'refunded' | 'needs_staff'> {
+  // The same Stripe account can serve other environments (a developer's computer). Their payments are not ours.
+  if (!intentBelongsToThisSite(pi)) return 'ignored';
+  const shipmentId = pi.metadata?.shipmentId || '';
+  if (!/^[a-f\d]{24}$/i.test(shipmentId)) return 'ignored';
+  const money = `${(pi.amount_received / 100).toFixed(2)} ${pi.currency.toUpperCase()}`;
+  const shipment = await Shipment.findById(shipmentId);
+  let reason = '';
+  if (!shipment) reason = 'the booking no longer exists';
+  else if (shipment.payment.stripeIntentId !== pi.id && shipment.payment.transactionId !== pi.id) reason = 'the booking is tied to a different payment';
+  else if (shipment.status === 'cancelled') reason = 'the booking was cancelled before the payment arrived';
+  else if (shipment.payment.status === 'completed' && shipment.payment.transactionId !== pi.id) reason = 'the booking was already paid another way';
+  if (!reason && shipment) {
+    if (!checkStripeIntent(pi, shipment).ok) reason = 'the payment does not match the booking';
+    else {
+      try { await settlePayment(shipment, 'stripe', pi.id); return 'settled'; }
+      catch (error: any) {
+        // Another request may have settled it a moment ago: that is a success, not a failure.
+        const now = await Shipment.findById(shipmentId);
+        if (now?.payment.status === 'completed' && now.payment.transactionId === pi.id) return 'settled';
+        if (error?.statusCode !== 409 && error?.status !== 409) throw error;
+        reason = 'the booking could no longer be paid';
+      }
+    }
+  }
+  try {
+    // Refunds are done by staff by default. Automatic refunding of such a payment is opt-in.
+    const refund = process.env.AUTO_REFUND_ORPHAN_PAYMENTS === 'true' ? await refundOrphanIntent(pi, reason) : null;
+    if (refund) {
+      await alertOps(`Payment refunded automatically (${money})`, [`Payment ${pi.id} for booking ${shipmentId} was refunded in full because ${reason}.`, `Refund ${refund.id}.`]);
+      return 'refunded';
+    }
+  } catch (error) {
+    logger.error(`Automatic refund of ${pi.id} failed`, error);
+  }
+  await alertOps(`Payment needs review (${money})`, [`Payment ${pi.id} for booking ${shipmentId} arrived but ${reason}.`, 'Please review it in Stripe and refund it if the booking cannot go ahead.']);
+  return 'needs_staff';
+}
+
 export const stripeWebhook = async (req: Request, res: Response) => {
   // Never verify against an empty secret: a signature computed with '' would pass. Refuse instead.
   const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET?.trim();
@@ -42,30 +93,13 @@ export const stripeWebhook = async (req: Request, res: Response) => {
   try { event = stripe.webhooks.constructEvent(req.body, req.headers['stripe-signature'] as string, webhookSecret); }
   catch { return res.status(400).json({ success: false, message: 'Invalid webhook signature.' }); }
   try {
-    if (event.type === 'payment_intent.succeeded') {
-      const pi = event.data.object as Stripe.PaymentIntent;
-      if (/^[a-f\d]{24}$/i.test(pi.metadata?.shipmentId || '')) {
-        const shipment = await Shipment.findById(pi.metadata.shipmentId);
-        if (shipment) {
-          if (!checkStripeIntent(pi, shipment).ok) throw requestError(400, 'Payment verification failed.');
-          await settlePayment(shipment, 'stripe', pi.id);
-        }
-      }
-    }
+    if (event.type === 'payment_intent.succeeded') await handleSucceededIntent(event.data.object as Stripe.PaymentIntent);
     return res.json({ received: true });
   } catch (error) {
     logger.error('Webhook processing failed', error);
     return res.status(500).json({ success: false, message: 'Webhook processing failed.' });
   }
 };
-const paypalBase = () => process.env.PAYPAL_MODE === 'live' ? 'https://api-m.paypal.com' : 'https://api-m.sandbox.paypal.com';
-async function paypalHeaders() {
-  const token = await axios.post(`${paypalBase()}/v1/oauth2/token`, 'grant_type=client_credentials', {
-    auth: { username: process.env.PAYPAL_CLIENT_ID || '', password: process.env.PAYPAL_CLIENT_SECRET || '' },
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, timeout: 15000,
-  });
-  return { Authorization: `Bearer ${token.data.access_token}`, 'Content-Type': 'application/json' };
-}
 export const createPayPalOrder = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const shipment = await reserveMethod(await ownedShipment(req, req.body.shipmentId), 'paypal');

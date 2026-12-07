@@ -73,15 +73,15 @@ test('cancel is owner-only: anonymous, other users and ownerless guest shipments
  const owned=document();stub(owned,'save',()=>assert.fail('saved'));stub(Shipment,'findById',async()=>owned);assert.equal((await invoke(controller.cancelShipment,{user:{userId:'other'}})).status,403);
  assert.equal((await invoke(controller.cancelShipment,{params:{id:'not-an-id'}})).status,400);assert.equal(guest.status,'pending_payment');assert.equal(owned.status,'pending_payment');
 });
-test('owner can still cancel their own shipment',async()=>{const s=document();s.createdAt=new Date();let saved=false;stub(s,'save',async()=>{saved=true;return s});stub(Shipment,'findById',async()=>s);const r=await invoke(controller.cancelShipment,{body:{reason:'test'}});assert.equal(r.status,200);assert.equal(s.status,'cancelled');assert.ok(saved)});
+test('owner can still cancel their own shipment',async()=>{stub(payment.stripe.paymentIntents,'retrieve',async()=>({id:'pi_test',status:'canceled'}));stub(require('../dist/models/User').default,'findById',()=>({select:async()=>({email:'owner@example.com'})}));stub(require('../dist/services/email.service').default,'sendCancellationConfirmation',async()=>{});const s=document();s.createdAt=new Date();let saved=false;stub(s,'save',async()=>{saved=true;return s});stub(Shipment,'findById',async()=>s);const r=await invoke(controller.cancelShipment,{body:{reason:'test'}});assert.equal(r.status,200);assert.equal(s.status,'cancelled');assert.ok(saved)});
 test('cancel keeps the shipment when the carrier does not confirm CANCELLED',async()=>{
- const s=document();s.status='label_generated';s.netparcelOrderId=42;s.createdAt=new Date();stub(s,'save',()=>assert.fail('saved'));stub(Shipment,'findById',async()=>s);
+stub(payment.stripe.paymentIntents,'retrieve',async()=>({id:'pi_test',status:'canceled'})); const s=document();s.status='label_generated';s.netparcelOrderId=42;s.createdAt=new Date();stub(s,'save',()=>assert.fail('saved'));stub(Shipment,'findById',async()=>s);
  stub(carrier,'cancelShipment',async()=>({shipment:{status:'READY TO PROCESS',order_id:42},errorMessage:'Shipment already picked up.'}));
  let r=await invoke(controller.cancelShipment);assert.equal(r.status,502);assert.deepEqual(r.data.carrierErrors,['Shipment already picked up.']);assert.equal(s.status,'label_generated');
  stub(carrier,'cancelShipment',async()=>{throw Error('timeout')});r=await invoke(controller.cancelShipment);assert.equal(r.status,502);assert.equal(s.status,'label_generated');
 });
 test('pickup-scheduled shipment is cancellable once the carrier confirms, with the $25 dispatch deduction',async()=>{
- const s=document();s.status='pickup_scheduled';s.netparcelOrderId=42;s.createdAt=new Date();stub(s,'save',async()=>s);stub(Shipment,'findById',async()=>s);
+stub(payment.stripe.paymentIntents,'retrieve',async()=>({id:'pi_test',status:'canceled'}));stub(require('../dist/models/User').default,'findById',()=>({select:async()=>({email:'owner@example.com'})}));stub(require('../dist/services/email.service').default,'sendCancellationConfirmation',async()=>{}); const s=document();s.status='pickup_scheduled';s.netparcelOrderId=42;s.createdAt=new Date();stub(s,'save',async()=>s);stub(Shipment,'findById',async()=>s);
  stub(carrier,'cancelShipment',async()=>({shipment:{status:'CANCELLED',order_id:42}}));
  const r=await invoke(controller.cancelShipment);assert.equal(r.status,200);assert.equal(s.status,'cancelled');assert.equal(r.data.refundAmount,575);
  assert.match(fs.readFileSync('../frontend/src/app/account/shipments/page.tsx','utf8'),/cancellable = [^\n]*'pickup_scheduled'/);
@@ -112,8 +112,9 @@ test('international booking defaults reason for export to Sale and requires HS c
  assert.equal((await invoke(controller.bookShipment,{body:{...intl,customsInvoice:{products:[{...product,hsCode:''}]}}})).status,400);
  assert.equal((await invoke(controller.bookShipment,{body:{...intl,customsInvoice:{taxType:'HST',products:[product]}}})).status,400);
  let saved;stub(carrier,'getRates',async()=>[raw]);stub(Shipment,'create',async data=>{saved=data;return new Shipment(data)});
+ assert.equal((await invoke(controller.bookShipment,{body:{...intl,customsInvoice:{products:[product]}}})).status,400,'a customs currency is never assumed');
  assert.equal((await invoke(controller.bookShipment,{body:{...intl,customsInvoice:{currency:'CAD',products:[product]}}})).status,201);assert.equal(saved.customsInvoice.reasonForExport,'Sale');
- assert.equal((await invoke(controller.bookShipment,{body:{...intl,customsInvoice:{reasonForExport:'Gift',products:[product]}}})).status,201);assert.equal(saved.customsInvoice.reasonForExport,'Gift');
+ assert.equal((await invoke(controller.bookShipment,{body:{...intl,customsInvoice:{currency:'CAD',reasonForExport:'Gift',products:[product]}}})).status,201);assert.equal(saved.customsInvoice.reasonForExport,'Gift');
  // netParcel's Rate & Ship form has no reason-for-export field, so the booking page doesn't ask for one either
  const client=fs.readFileSync('../frontend/src/app/booking/BookingClient.tsx','utf8');assert.doesNotMatch(client,/reasonForExport/);
  assert.doesNotMatch(fs.readFileSync('../frontend/src/app/booking/_components/ShipmentDetailsStep.tsx','utf8'),/Reason for Export/i);
@@ -278,7 +279,7 @@ test('Stripe webhook verifies signature before database access',async()=>{stub(p
 test('verified webhook shares completion path and rejects mismatched amounts',async()=>{
  const s=document();let eventIntent=intent();stub(payment.stripe.webhooks,'constructEvent',()=>({type:'payment_intent.succeeded',data:{object:eventIntent}}));stub(Shipment,'findById',async()=>s);let claims=0;
  stub(Shipment,'findOneAndUpdate',async()=>{claims++;s.payment.status='completed';s.payment.transactionId='pi_test';return s});stub(s,'save',async()=>s);stub(carrier,'createShipment',async()=>({order_id:100,documents:[]}));
- eventIntent={...intent(),amount_received:1};assert.equal((await invoke(payments.stripeWebhook)).status,500);assert.equal(claims,0);eventIntent=intent();assert.equal((await invoke(payments.stripeWebhook)).status,200);assert.equal(claims,1);
+ let alerts=0;stub(require('../dist/services/email.service').default,'sendOpsAlert',async()=>{alerts++});eventIntent={...intent(),amount_received:1};assert.equal((await invoke(payments.stripeWebhook)).status,200);assert.equal(claims,0);assert.equal(alerts,1);eventIntent=intent();assert.equal((await invoke(payments.stripeWebhook)).status,200);assert.equal(claims,1);
 });
 test('PayPal pre-capture verification refuses wrong amount before charging',async()=>{const s=document();stub(Shipment,'findById',async()=>s);let captures=0;stub(axios,'post',async url=>{if(url.endsWith('/token'))return{data:{access_token:'test'}};captures++;throw Error('unexpected capture')});const order=paypal();order.status='APPROVED';order.purchase_units[0].amount.value='0.01';stub(axios,'get',async()=>({data:order}));assert.equal((await invoke(payments.capturePayPalOrder,{body:{shipmentId:id,orderId:'PPTEST'}})).status,400);assert.equal(captures,0)});
 test('province HTTP route covers 70 countries and payment and cancel routes require authentication',async()=>{

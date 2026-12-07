@@ -2,6 +2,7 @@ import Shipment from '../models/Shipment';
 import emailService from './email.service';
 import { issueRecoveryToken } from './payment.service';
 import { GUEST_UNPAID_TTL_HOURS, recoveryUrl } from '../utils/guest';
+import { closePaymentIntent } from './refund.service';
 import logger from '../utils/logger';
 
 const HOUR = 3_600_000;
@@ -16,13 +17,28 @@ const UNPAID_WITH_PAYMENT_ATTEMPT_DAYS = 7;
  */
 export async function purgeUnpaidGuestBookings(now = Date.now()): Promise<number> {
   const unpaid = { isGuest: true, userId: null, status: 'pending_payment', 'payment.status': 'pending', netparcelOrderId: { $exists: false } };
-  const noAttempt = await Shipment.deleteMany({
-    ...unpaid, 'payment.stripeIntentId': { $exists: false }, createdAt: { $lt: new Date(now - GUEST_UNPAID_TTL_HOURS * HOUR) },
-  });
-  const abandoned = await Shipment.deleteMany({
-    ...unpaid, createdAt: { $lt: new Date(now - UNPAID_WITH_PAYMENT_ATTEMPT_DAYS * 24 * HOUR) },
-  });
-  const removed = (noAttempt.deletedCount || 0) + (abandoned.deletedCount || 0);
+  const stale = await Shipment.find({
+    $or: [
+      { 'payment.stripeIntentId': { $exists: false }, createdAt: { $lt: new Date(now - GUEST_UNPAID_TTL_HOURS * HOUR) } },
+      { createdAt: { $lt: new Date(now - UNPAID_WITH_PAYMENT_ATTEMPT_DAYS * 24 * HOUR) } },
+    ], ...unpaid,
+  }).select('_id payment.stripeIntentId').limit(500);
+  let removed = 0;
+  for (const booking of stale) {
+    try {
+      // A card payment that is still open must be closed first, or the customer could pay for a booking that no
+      // longer exists. If it was paid in the meantime, the booking is kept (the webhook settles it).
+      const intentId = booking.payment?.stripeIntentId;
+      if (intentId) {
+        const outcome = await closePaymentIntent(intentId);
+        if (outcome === 'succeeded' || outcome === 'processing') continue;
+      }
+      const gone = await Shipment.deleteOne({ _id: booking._id, ...unpaid });
+      removed += gone.deletedCount || 0;
+    } catch (error) {
+      logger.warn(`Could not remove unpaid guest booking ${booking._id}`, error);
+    }
+  }
   if (removed) logger.info(`Removed ${removed} unpaid guest booking(s).`);
   return removed;
 }

@@ -68,8 +68,19 @@ export async function settlePayment(shipment: IShipment, method: 'stripe' | 'pay
     throw requestError(409, 'Shipment payment state has changed.');
   }
   const { generateLabelForShipment } = await import('../controllers/shipment.controller');
-  await generateLabelForShipment(claimed);
+  const labelOk = await generateLabelForShipment(claimed);
   await claimed.save();
+  if (!labelOk) {
+    // The customer has paid but the carrier order is not confirmed: staff must act (retry, or check the carrier first).
+    try {
+      await (await import('./email.service')).default.sendOpsAlert(`Paid booking without a label: ${claimed.shipmentNumber}`, [
+        `Shipment ${claimed._id} (${claimed.shipmentNumber}) is paid but the label could not be bought.`,
+        claimed.labelFailure === 'uncertain'
+          ? 'The carrier did not answer, so the order may exist. Check NetParcel before retrying, to avoid a second booking.'
+          : 'The carrier refused the order. Correct the cause and retry the label.',
+        `Reason: ${claimed.labelFailureMessage || 'unknown'}`]);
+    } catch (error) { logger.warn('Ops alert email failed', error); }
+  }
   // Email failure must not undo a verified payment or trigger a second booking.
   try {
     const emailService = (await import('./email.service')).default;

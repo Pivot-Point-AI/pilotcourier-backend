@@ -44,7 +44,8 @@ export async function payableShipment(req: Request, id: unknown): Promise<IShipm
   }
 
   // Ownerless, guest-created, and the token hash must match: one lookup, so nothing can be told apart.
-  const guest = await Shipment.findOne({ _id: shipmentId, isGuest: true, userId: null, guestTokenHash: hashToken(guestToken as string) });
+  const guest = await Shipment.findOne({ _id: shipmentId, isGuest: true, userId: null, guestTokenHash: hashToken(guestToken as string),
+    $or: [{ guestTokenExpiresAt: { $exists: false } }, { guestTokenExpiresAt: { $gt: new Date() } }] });
   if (!guest) throw requestError(404, 'Shipment not found.');
   return guest;
 }

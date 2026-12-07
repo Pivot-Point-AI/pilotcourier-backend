@@ -225,10 +225,21 @@ class NetParcelService {
   async createShipment(data: NpShipRequest): Promise<NpShipResponse['shipment']> {
     try {
       const response = await this.client.post('/shipping_service', data);
-      return response.data?.shipment;
+      const created = response.data?.shipment;
+      if (!created?.order_id) {
+        // netParcel answers HTTP 200 with errors[] when it refuses the order: nothing was booked.
+        const messages: string[] = [...new Set<string>((response.data?.errors || []).map((e: any) =>
+          typeof e?.errorMessage === 'string' ? e.errorMessage.trim().slice(0, 500) : '').filter(Boolean))].slice(0, 5);
+        throw Object.assign(new Error(messages.join(' ') || 'netParcel did not return a booking.'), { outcome: 'rejected' });
+      }
+      return created;
     } catch (error: any) {
       logger.error('netParcel createShipment error:', error?.response?.data || error.message);
-      throw new Error(error?.response?.data?.message || 'Failed to create shipment with netParcel');
+      if (error?.outcome) throw error;
+      const status = Number(error?.response?.status);
+      // A 4xx answer means the order was refused. A timeout, a dropped connection or a 5xx may have booked it.
+      const outcome = status >= 400 && status < 500 ? 'rejected' : 'uncertain';
+      throw Object.assign(new Error(error?.response?.data?.message || 'Failed to create shipment with netParcel'), { outcome });
     }
   }
 

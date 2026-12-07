@@ -21,7 +21,7 @@ import { getPublicConfig } from '../controllers/config.controller';
 import { createStripeIntent, stripeWebhook, createPayPalOrder, capturePayPalOrder } from '../controllers/payment.controller';
 import {
   getAllShipments, getDashboardStats, updateShipmentStatus, overridePrice, getAllUsers, getNewsletterSubscribers,
-  getUnclaimedShipments, releaseGuestLabel,
+  getUnclaimedShipments, releaseGuestLabel, retryLabel,
 } from '../controllers/admin.controller';
 import { authenticate, optionalAuth, requireAdmin } from '../middleware/auth.middleware';
 
@@ -33,6 +33,8 @@ const router = Router();
 // account. After the limit the account is locked for the rest of the window (HTTP 429).
 const tooMany = (message: string) => ({ success: false, message });
 const emailKey = (req: any) => `acct:${String(req.body?.email ?? '').trim().toLowerCase().slice(0, 254)}`;
+// Sign-in lockout is per account AND per IP: otherwise a stranger could lock any customer out by failing logins for their email.
+const emailIpKey = (req: any) => `${req.ip}|${emailKey(req)}`;
 
 const loginIpLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, max: 20, skipSuccessfulRequests: true,
@@ -41,7 +43,7 @@ const loginIpLimiter = rateLimit({
 });
 const loginAccountLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, max: 8, skipSuccessfulRequests: true,
-  keyGenerator: emailKey,
+  keyGenerator: emailIpKey,
   standardHeaders: true, legacyHeaders: false,
   message: tooMany('Too many failed sign-in attempts for this account. Please try again in 15 minutes or reset your password.'),
 });
@@ -137,6 +139,7 @@ router.get('/admin/dashboard', authenticate, requireAdmin, getDashboardStats);
 router.get('/admin/shipments', authenticate, requireAdmin, getAllShipments);
 router.get('/admin/shipments/unclaimed', authenticate, requireAdmin, getUnclaimedShipments);
 router.post('/admin/shipments/:id/release-label', authenticate, requireAdmin, releaseGuestLabel);
+router.post('/admin/shipments/:id/retry-label', authenticate, requireAdmin, retryLabel);
 router.patch('/admin/shipments/:id/status', authenticate, requireAdmin, updateShipmentStatus);
 router.patch('/admin/shipments/:id/price', authenticate, requireAdmin, overridePrice);
 router.get('/admin/users', authenticate, requireAdmin, getAllUsers);
@@ -181,6 +184,7 @@ router.get('/geo/cities', async (req, res) => {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ country: countryName }),
+      signal: AbortSignal.timeout(5000), // a slow third-party service must not hold the request open
     });
     const data = await r.json() as any;
     const cities: string[] = data?.data || [];

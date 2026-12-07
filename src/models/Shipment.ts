@@ -116,6 +116,8 @@ export interface IShipment extends Document {
   guestTokenHash?: string;
   recoveryTokens?: { hash: string; expiresAt: Date }[];
   guestRemindersSent?: number;
+  // A guest token stops working for a paid, unclaimed shipment after this date (the recovery link still works).
+  guestTokenExpiresAt?: Date;
   claimedAt?: Date;
   termsAcceptedAt?: Date;
   shipper: IAddress;
@@ -136,6 +138,13 @@ export interface IShipment extends Document {
   labelBase64?: string;
   documents?: { name: string; base64: string }[];
   netparcelOrderId?: number;
+  // Why a paid shipment has no carrier order yet. "rejected" = the carrier answered with an error, so nothing was
+  // created and a retry is safe. "uncertain" = no answer (timeout / network), so an order may exist: never retried
+  // automatically, because that could book the parcel twice.
+  labelFailure?: 'rejected' | 'uncertain';
+  labelFailureMessage?: string;
+  labelAttempts?: number;
+  lastLabelAttemptAt?: Date;
   payment: {
     method?: 'stripe' | 'paypal' | 'wise' | 'remitly';
     status: 'pending' | 'completed' | 'failed' | 'refunded';
@@ -143,6 +152,8 @@ export interface IShipment extends Document {
     priceVerified?: boolean;
     stripeIntentId?: string;
     paypalOrderId?: string;
+    refundId?: string;
+    refundedAmount?: number;
     amount: number;
     currency: string;
     paidAt?: Date;
@@ -266,6 +277,7 @@ const ShipmentSchema = new Schema<IShipment>(
     guestTokenHash: { type: String, select: false },
     recoveryTokens: { type: [{ _id: false, hash: String, expiresAt: Date }], select: false },
     guestRemindersSent: { type: Number, default: 0 },
+    guestTokenExpiresAt: { type: Date, select: false },
     claimedAt: { type: Date },
     termsAcceptedAt: { type: Date },
     shipper: { type: AddressSchema, required: true },
@@ -294,6 +306,10 @@ const ShipmentSchema = new Schema<IShipment>(
     labelBase64: { type: String },
     documents: { type: [{ _id: false, name: String, base64: String }], select: false },
     netparcelOrderId: { type: Number },
+    labelFailure: { type: String, enum: ['rejected', 'uncertain'] },
+    labelFailureMessage: { type: String },
+    labelAttempts: { type: Number, default: 0 },
+    lastLabelAttemptAt: { type: Date },
     payment: {
       method: { type: String, enum: ['stripe', 'paypal', 'wise', 'remitly'] },
       status: { type: String, enum: ['pending', 'completed', 'failed', 'refunded'], default: 'pending' },
@@ -301,6 +317,8 @@ const ShipmentSchema = new Schema<IShipment>(
       priceVerified: { type: Boolean, default: false },
       stripeIntentId: { type: String },
       paypalOrderId: { type: String },
+      refundId: { type: String },
+      refundedAmount: { type: Number },
       amount: { type: Number },
       currency: { type: String, default: 'CAD' },
       paidAt: { type: Date },

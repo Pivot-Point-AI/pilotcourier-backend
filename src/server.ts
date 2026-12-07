@@ -36,10 +36,9 @@ app.use(cors({
   origin: (origin, callback) => {
     // allow server-to-server / curl with no origin
     if (!origin) return callback(null, true);
-    if (allowedOrigins.includes(origin) || origin.endsWith('.vercel.app')) {
-      return callback(null, true);
-    }
-    callback(new Error(`CORS: origin ${origin} not allowed`));
+    if (allowedOrigins.includes(origin)) return callback(null, true);
+    // Not an error: the browser simply gets no CORS headers and blocks the call (no 500 page, no stack trace).
+    callback(null, false);
   },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
@@ -58,8 +57,8 @@ app.use('/api/', limiter);
 app.post('/api/payments/stripe/webhook', express.raw({ type: 'application/json' }));
 
 // ── Body Parsing ─────────────────────────────────────────────────────────────
-app.use(express.json({ limit: '10mb' }));
-app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+app.use(express.json({ limit: '1mb' }));
+app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
 // ── Logging ──────────────────────────────────────────────────────────────────
 if (process.env.NODE_ENV !== 'test') {

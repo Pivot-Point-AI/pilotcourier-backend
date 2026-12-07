@@ -11,10 +11,11 @@ import { tagRates, normalizeDeliveryDate } from '../utils/rate-display';
 import { shippingCharge, isDomesticShipment } from '../utils/pricing';
 import { ownedShipment, payableShipment, assertDocumentAccess, requestError } from '../utils/shipment-access';
 import {
-  GUEST_BODY_LIMIT_BYTES, GUEST_TOKEN_HEADER, RECOVERY_TOKEN_HEADER, guestMode, guestBookingAllowed,
+  GUEST_BODY_LIMIT_BYTES, GUEST_TOKEN_DAYS, GUEST_TOKEN_HEADER, RECOVERY_TOKEN_HEADER, guestMode, guestBookingAllowed,
   hashToken, newToken, normalizeEmail, readToken,
 } from '../utils/guest';
 import { stripe, checkStripeIntent, settlePayment } from '../services/payment.service';
+import { closePaymentIntent } from '../services/refund.service';
 import { isPostalFormatValid } from '../utils/postal';
 import { CANCELLATION_DISPATCH_FEE } from '../utils/company';
 import { asString, escapeRegex, clampInt } from '../utils/sanitize';
@@ -117,10 +118,18 @@ export const generateLabelForShipment = async (shipment: IShipment): Promise<boo
       shipment.labelBase64 = labelDoc.base64_encoded_string;
     }
     shipment.documents = collectExtraDocuments(npShipment.documents);
+    shipment.labelFailure = undefined;
+    shipment.labelFailureMessage = undefined;
     return true;
-  } catch (labelErr) {
+  } catch (labelErr: any) {
     logger.warn(`Label generation failed for shipment ${shipment._id}, will need retry:`, labelErr);
     shipment.status = 'label_pending';
+    // "rejected": the carrier refused the order, so booking again is safe once the cause is fixed.
+    // "uncertain": the answer never arrived, so the order may exist and must be checked before booking again.
+    shipment.labelFailure = labelErr?.outcome === 'rejected' ? 'rejected' : 'uncertain';
+    shipment.labelFailureMessage = String(labelErr?.message || 'Unknown error').slice(0, 500);
+    shipment.labelAttempts = (shipment.labelAttempts || 0) + 1;
+    shipment.lastLabelAttemptAt = new Date();
     return false;
   }
 };
@@ -226,6 +235,18 @@ export const rateShipDate = (date: unknown): string | undefined =>
     ? date
     : undefined;
 
+// Weight and dimension units must describe the same system. A missing unit follows the other one; with neither the
+// quote form's own default (pounds and inches) applies. Returns null for a mixed or unknown pair.
+export const resolveUnitPair = (weightUnit: unknown, dimensionUnit: unknown): 'metric' | 'imperial' | null => {
+  const w = weightUnit === undefined || weightUnit === null || weightUnit === '' ? null : weightUnit;
+  const d = dimensionUnit === undefined || dimensionUnit === null || dimensionUnit === '' ? null : dimensionUnit;
+  if ((w !== null && w !== 'kg' && w !== 'lbs') || (d !== null && d !== 'cm' && d !== 'in')) return null;
+  const weightSystem = w === null ? null : w === 'kg' ? 'metric' : 'imperial';
+  const dimensionSystem = d === null ? null : d === 'cm' ? 'metric' : 'imperial';
+  if (weightSystem && dimensionSystem && weightSystem !== dimensionSystem) return null;
+  return weightSystem || dimensionSystem || 'imperial';
+};
+
 // ── POST /api/shipments/rates ────────────────────────────────────────────────
 export const getRates = async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -276,7 +297,11 @@ export const getRates = async (req: Request, res: Response, next: NextFunction) 
     const resolvedPackaging = VALID_PACKAGING.includes(packagingType) ? packagingType : 'My Packaging';
     if (!VALID_PACKAGING.includes(packagingType)) return res.status(400).json({ success: false, message: 'Unsupported packaging type.' });
 
-    const uom: 'I' | 'M' = (weightUnit === 'lbs' || dimensionUnit === 'in') ? 'I' : 'M';
+    // Kilograms go with centimetres and pounds with inches. A mixed pair used to be priced as pounds but labelled as
+    // kilograms, so it is refused instead of guessed.
+    const unitPair = resolveUnitPair(req.body.weightUnit, req.body.dimensionUnit);
+    if (!unitPair) return res.status(400).json({ success: false, message: 'Use kilograms with centimetres, or pounds with inches.' });
+    const uom: 'I' | 'M' = unitPair === 'imperial' ? 'I' : 'M';
 
     // Multi-package shipments: use the full packages[] array when provided (each package
     // rated individually by netParcel), falling back to the single flat weight/length/width/height
@@ -563,6 +588,8 @@ export const getRates = async (req: Request, res: Response, next: NextFunction) 
         tariffPrice: parseNpPrice(r.tarriff_price || r.tariff_price || 0),
         currency: String(r.currency).trim().toUpperCase(),
         transitDays,
+        // NetParcel's own transit_days are business days; a count worked out from calendar dates is calendar days.
+        transitDaysUnit: transitDays !== null && parseInt(String(r.transit_days), 10) > 0 ? 'business' : 'calendar',
         estimatedDelivery: resolveDeliveryDate(r.max_delivery_date || r.min_delivery_date || '', r.transit_days, baseDate),
         mode: r.mode, // 1=Express, 2=Ground
         dropOffOnly: isDropOffOnlyService(r.service_name),
@@ -603,7 +630,8 @@ export const getRates = async (req: Request, res: Response, next: NextFunction) 
 const assertGuestBooking = (req: Request): { email: string; phone: string } => {
   const unavailable = () => requestError(403, 'Guest checkout is not available. Please sign in to book.');
   if (guestMode() === 'off') throw unavailable();
-  if (Number(req.headers['content-length'] || 0) > GUEST_BODY_LIMIT_BYTES) throw requestError(413, 'Request is too large.');
+  // content-length can be absent or false (chunked uploads), so the parsed body is measured too.
+  if (Number(req.headers['content-length'] || 0) > GUEST_BODY_LIMIT_BYTES || JSON.stringify(req.body ?? {}).length > GUEST_BODY_LIMIT_BYTES) throw requestError(413, 'Request is too large.');
   // Hidden spam-trap field: people leave it empty, form-filling bots do not.
   if (typeof req.body?.website === 'string' && req.body.website.trim() !== '') throw requestError(400, 'Request rejected.');
   const email = normalizeEmail(req.body?.guestEmail);
@@ -635,8 +663,16 @@ const createBooking = (guest: boolean) => async (req: Request, res: Response, ne
     if (!shipper || !recipient || !Array.isArray(parcels) || !parcels.length || !selectedRate) {
       throw requestError(400, 'Addresses, packages and a selected service are required.');
     }
+    // Every parcel must use the same, matching units, because the quote and the label each read them.
+    const bookingSystems = new Set(parcels.map((p: any) => resolveUnitPair(p?.weightUnit, p?.dimensionUnit)));
+    if (bookingSystems.has(null) || bookingSystems.size !== 1) throw requestError(400, 'Use kilograms with centimetres, or pounds with inches, for every package.');
+    if (!['drop_off', 'schedule_pickup', undefined].includes(pickupDetails?.method)) throw requestError(400, 'Unsupported pickup method.');
     if (shipmentType === 'international' && customsInvoice) {
       customsInvoice.reasonForExport = customsInvoice.reasonForExport || DEFAULT_EXPORT_REASON;
+      // The currency of the declared values is the customer's statement. It is never assumed.
+      const invoiceCurrency = String(customsInvoice.currency ?? '').trim().toUpperCase();
+      if (!/^[A-Z]{3}$/.test(invoiceCurrency)) throw requestError(400, 'Choose the currency of the customs values.');
+      customsInvoice.currency = invoiceCurrency;
       if (!CUSTOMS_EXPORT_REASONS.includes(customsInvoice.reasonForExport)) {
         throw requestError(400, 'Unsupported reason for export for the customs invoice.');
       }
@@ -647,6 +683,21 @@ const createBooking = (guest: boolean) => async (req: Request, res: Response, ne
           customsInvoice.products.some((p: any) => !p?.description || !p?.hsCode || !p?.madeIn)) {
         throw requestError(400, 'Each customs product needs a description, HS code and country of origin.');
       }
+      // The carrier rejects bad quantities and prices after payment, so every line is checked now.
+      customsInvoice.products.forEach((product: any, index: number) => {
+        const quantity = Number(product.quantity);
+        const unitPrice = Number(product.unitPrice);
+        if (!Number.isInteger(quantity) || quantity < 1 || quantity > 100000) {
+          throw requestError(400, `Customs line ${index + 1}: quantity must be a whole number of at least 1.`);
+        }
+        if (product.unitPrice === '' || product.unitPrice === null || product.unitPrice === undefined || !Number.isFinite(unitPrice) || unitPrice < 0 || unitPrice > 100000000) {
+          throw requestError(400, `Customs line ${index + 1}: enter a unit price of 0 or more.`);
+        }
+        product.quantity = quantity;
+        product.unitPrice = Math.round(unitPrice * 100) / 100;
+        product.totalPrice = Math.round(quantity * product.unitPrice * 100) / 100;
+      });
+      customsInvoice.totalValue = Math.round(customsInvoice.products.reduce((sum: number, p: any) => sum + p.totalPrice, 0) * 100) / 100;
       // The carrier rejects a badly formatted HS code after payment, so refuse (or tidy) it now.
       for (const product of customsInvoice.products) {
         const hsCode = normalizeHsCode(product.hsCode);
@@ -654,12 +705,13 @@ const createBooking = (guest: boolean) => async (req: Request, res: Response, ne
         product.hsCode = hsCode;
       }
     }
-    // Drop-off-only services (FedEx) are never sent to netParcel with a pickup, whatever the customer picked.
-    const bookedDropOffOnly = isDropOffOnlyService(selectedRate.carrierName, selectedRate.serviceName);
+    // The quote is re-run with the pickup method the customer really chose. It must not depend on the carrier name the
+    // browser sent: getRates already prices a drop-off-only service (FedEx) as drop-off, and the booked rate is matched
+    // by service code below, so a crafted request cannot price as drop-off but book a pickup.
     const quoteBody: Record<string, any> = {
       packages: parcels, packagingType, specialServices,
       weightUnit: parcels[0].weightUnit, dimensionUnit: parcels[0].dimensionUnit,
-      pickupMethod: bookedDropOffOnly ? 'drop_off' : (pickupDetails?.method || 'drop_off'), pickupDate: pickupDetails?.pickupDate,
+      pickupMethod: pickupDetails?.method || 'drop_off', pickupDate: pickupDetails?.pickupDate,
       pickupLocation: pickupDetails?.location, pickupInstructions: pickupDetails?.instructions,
       readyHour: pickupDetails?.readyHour, readyMin: pickupDetails?.readyMin,
       closeHour: pickupDetails?.closeHour, closeMin: pickupDetails?.closeMin,
@@ -694,6 +746,7 @@ const createBooking = (guest: boolean) => async (req: Request, res: Response, ne
       guestPhone: guestContact?.phone,
       isGuest: guest,
       guestTokenHash: guestToken ? hashToken(guestToken) : undefined,
+      guestTokenExpiresAt: guestToken ? new Date(Date.now() + GUEST_TOKEN_DAYS * 86_400_000) : undefined,
       termsAcceptedAt: guest ? new Date() : undefined,
       shipper,
       recipient,
@@ -717,6 +770,13 @@ const createBooking = (guest: boolean) => async (req: Request, res: Response, ne
       },
     });
 
+    // The customer went back from payment and booked again: retire the earlier unpaid booking so only one stays open.
+    // Signed-in owners only (a guest cannot prove the old booking is theirs; the cleanup job removes those).
+    if (userId && typeof req.body.supersedesShipmentId === 'string') {
+      try { await supersedeUnpaidShipment(req.body.supersedesShipmentId, userId, String(shipment._id)); }
+      catch (error) { logger.warn('Could not retire the earlier unpaid booking', error); }
+    }
+
     // The raw guest token is shown once, here. Only its hash is stored.
     if (guest) res.setHeader('Cache-Control', 'no-store');
     res.status(201).json({
@@ -730,6 +790,22 @@ const createBooking = (guest: boolean) => async (req: Request, res: Response, ne
     next(error);
   }
 };
+/** Cancels an earlier booking of the same customer that was never paid, and closes its card payment. Never touches a paid one. */
+export async function supersedeUnpaidShipment(oldId: string, userId: string, newId: string): Promise<boolean> {
+  if (!/^[a-f\d]{24}$/i.test(oldId) || oldId === newId) return false;
+  const old = await Shipment.findOne({ _id: oldId, userId, status: 'pending_payment', 'payment.status': 'pending', netparcelOrderId: { $exists: false } });
+  if (!old) return false;
+  if (old.payment.stripeIntentId) {
+    const outcome = await closePaymentIntent(old.payment.stripeIntentId);
+    if (outcome === 'succeeded' || outcome === 'processing') return false; // it was paid after all; the webhook settles it
+  }
+  const done = await Shipment.updateOne({ _id: old._id, userId, status: 'pending_payment', 'payment.status': 'pending' }, {
+    $set: { status: 'cancelled', cancellation: { requestedAt: new Date(), reason: 'Replaced by a newer booking', refundAmount: 0, notes: 'Never paid.' } },
+    $push: { statusHistory: { status: 'cancelled', timestamp: new Date(), note: 'Replaced by a newer booking before payment' } },
+  });
+  return done.modifiedCount === 1;
+}
+
 export const bookShipment = createBooking(false);
 export const bookGuestShipment = createBooking(true);
 
@@ -758,7 +834,7 @@ export const confirmPayment = async (req: Request, res: Response, next: NextFunc
         ? 'Payment received. Create your free account to unlock your label and documents.'
         : labelGenerated
           ? 'Payment confirmed and label generated.'
-          : 'Payment confirmed. Your label is pending; contact support if it remains unavailable.',
+          : 'Payment confirmed. Your label is being prepared and will be emailed to you. If it has not arrived within a few hours, our support team will contact you.',
       ...(releaseLabel ? {} : { claimRequired: true }),
       shipment: {
         shipmentNumber: shipment.shipmentNumber,
@@ -905,7 +981,7 @@ export const claimShipment = async (req: Request, res: Response, next: NextFunct
     if (!guestToken && !recoveryToken) throw notClaimable();
     const now = new Date();
     const proof = guestToken
-      ? { guestTokenHash: hashToken(guestToken) }
+      ? { guestTokenHash: hashToken(guestToken), $or: [{ guestTokenExpiresAt: { $exists: false } }, { guestTokenExpiresAt: { $gt: now } }] }
       : { recoveryTokens: { $elemMatch: { hash: hashToken(recoveryToken as string), expiresAt: { $gt: now } } } };
 
     const claimed = await Shipment.findOneAndUpdate(
@@ -956,6 +1032,14 @@ export const cancelShipment = async (req: Request, res: Response, next: NextFunc
       return res.status(400).json({ success: false, message: `Cannot cancel a shipment with status: ${shipment.status}.` });
     }
 
+    // An unpaid card payment must never be able to succeed after the booking is cancelled.
+    if (shipment.payment.status === 'pending' && shipment.payment.stripeIntentId) {
+      const outcome = await closePaymentIntent(shipment.payment.stripeIntentId);
+      if (outcome === 'succeeded' || outcome === 'processing') {
+        return res.status(409).json({ success: false, message: 'A payment for this shipment is being processed. Please try again in a minute.' });
+      }
+    }
+
     // The carrier must confirm CANCELLED; netParcel can answer 200 with errors and the unchanged status.
     if (shipment.netparcelOrderId) {
       let carrierStatus = '';
@@ -1001,9 +1085,11 @@ export const cancelShipment = async (req: Request, res: Response, next: NextFunc
 
     await shipment.save();
 
-    const contactEmail = shipment.guestEmail || '';
+    let contactEmail = shipment.guestEmail || '';
+    if (shipment.userId) contactEmail = (await User.findById(shipment.userId).select('email'))?.email || contactEmail;
     if (contactEmail) {
-      await emailService.sendCancellationConfirmation(contactEmail, shipment, refundAmount);
+      try { await emailService.sendCancellationConfirmation(contactEmail, shipment, refundAmount, shipment.payment.currency); }
+      catch (error) { logger.warn('Cancellation email failed', error); }
     }
 
     res.json({ success: true, message: 'Shipment cancelled.', refundAmount, refundNote });

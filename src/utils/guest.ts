@@ -13,6 +13,8 @@ export const RECOVERY_TOKEN_HEADER = 'x-recovery-token';
 
 export const GUEST_UNPAID_TTL_HOURS = 48;
 export const RECOVERY_TOKEN_DAYS = 30;
+// The browser's guest token stops working after this long. Shipments created before this limit existed keep working.
+export const GUEST_TOKEN_DAYS = 30;
 export const MAX_RECOVERY_TOKENS = 5;
 export const GUEST_BODY_LIMIT_BYTES = 200_000;
 

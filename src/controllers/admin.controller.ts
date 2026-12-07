@@ -4,6 +4,11 @@ import User from '../models/User';
 import NewsletterSubscriber from '../models/NewsletterSubscriber';
 import emailService from '../services/email.service';
 import { asString, escapeRegex, clampInt } from '../utils/sanitize';
+import { generateLabelForShipment } from './shipment.controller';
+import logger from '../utils/logger';
+
+const SHIPMENT_STATUSES = ['quote', 'pending_payment', 'paid', 'label_pending', 'label_generated', 'pickup_scheduled',
+  'in_transit', 'out_for_delivery', 'delivered', 'cancelled', 'refund_requested', 'refunded'];
 
 // GET /api/admin/shipments
 export const getAllShipments = async (req: Request, res: Response, next: NextFunction) => {
@@ -62,8 +67,9 @@ export const getDashboardStats = async (_req: Request, res: Response, next: Next
       Shipment.countDocuments(),
       Shipment.countDocuments({ createdAt: { $gte: today } }),
       Shipment.aggregate([
-        { $match: { 'payment.status': 'completed' } },
-        { $group: { _id: null, total: { $sum: '$payment.amount' } } },
+        // Money actually kept: paid, not cancelled or refunded, and never added across different currencies.
+        { $match: { 'payment.status': 'completed', status: { $nin: ['cancelled', 'refunded', 'refund_requested'] } } },
+        { $group: { _id: { $ifNull: ['$payment.currency', 'CAD'] }, total: { $sum: '$payment.amount' } } },
       ]),
       Shipment.countDocuments({ status: { $in: ['paid', 'label_generated', 'pickup_scheduled', 'in_transit', 'out_for_delivery'] } }),
       User.countDocuments({ role: 'customer' }),
@@ -75,7 +81,8 @@ export const getDashboardStats = async (_req: Request, res: Response, next: Next
       stats: {
         totalShipments,
         todayShipments,
-        totalRevenue: totalRevenue[0]?.total || 0,
+        totalRevenue: totalRevenue.find((r: any) => r._id === 'CAD')?.total || 0,
+        revenueByCurrency: totalRevenue.map((r: any) => ({ currency: r._id, total: Math.round(r.total * 100) / 100 })),
         activeShipments,
         totalUsers,
         statusBreakdown: statusBreakdown.reduce((acc: any, item) => {
@@ -94,6 +101,8 @@ export const updateShipmentStatus = async (req: Request, res: Response, next: Ne
   try {
     const { id } = req.params;
     const { status, note } = req.body;
+    if (!/^[a-f\d]{24}$/i.test(id)) return res.status(400).json({ success: false, message: 'Invalid shipment ID.' });
+    if (typeof status !== 'string' || !SHIPMENT_STATUSES.includes(status)) return res.status(400).json({ success: false, message: 'Unknown status.' });
 
     const shipment = await Shipment.findByIdAndUpdate(
       id,
@@ -106,10 +115,13 @@ export const updateShipmentStatus = async (req: Request, res: Response, next: Ne
 
     if (!shipment) return res.status(404).json({ success: false, message: 'Shipment not found.' });
 
-    const contactEmail = shipment.guestEmail || '';
+    // A signed-in customer's address is on their account; a guest's is on the shipment.
+    let contactEmail = shipment.guestEmail || '';
+    if (shipment.userId) contactEmail = (await User.findById(shipment.userId).select('email'))?.email || contactEmail;
     const notifiableStatuses = ['in_transit', 'out_for_delivery', 'delivered', 'pickup_scheduled'];
     if (contactEmail && notifiableStatuses.includes(status)) {
-      await emailService.sendStatusUpdate(contactEmail, shipment, status);
+      try { await emailService.sendStatusUpdate(contactEmail, shipment, status); }
+      catch { /* the status is saved; a mail problem must not fail the update */ }
     }
 
     res.json({ success: true, message: 'Status updated.', shipment });
@@ -215,6 +227,39 @@ export const releaseGuestLabel = async (req: Request, res: Response, next: NextF
       status: shipment.status, timestamp: new Date(), note: `Label released to the booking email by staff (${(req as any).user?.userId})`,
     } } });
     res.json({ success: true, message: 'Label emailed to the booking address.' });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// POST /api/admin/shipments/:id/retry-label
+// Books the carrier label again for a shipment that is paid but has no label. If the first attempt got no answer
+// from the carrier ("uncertain") the order may exist, so staff must confirm in NetParcel that it does not.
+export const retryLabel = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { id } = req.params;
+    if (!/^[a-f\d]{24}$/i.test(id)) return res.status(400).json({ success: false, message: 'Invalid shipment ID.' });
+    const found = await Shipment.findById(id);
+    if (!found || found.status !== 'label_pending' || found.payment.status !== 'completed') {
+      return res.status(409).json({ success: false, message: 'Only a paid shipment waiting for its label can be retried.' });
+    }
+    if (found.labelFailure === 'uncertain' && req.body?.confirmNotBooked !== true) {
+      return res.status(409).json({ success: false, needsConfirmation: true,
+        message: 'The carrier did not answer the first time, so the order may exist. Check NetParcel, then retry with confirmNotBooked: true.' });
+    }
+    // One caller wins; a second click or a second admin gets a 409 instead of a second booking.
+    const claimed = await Shipment.findOneAndUpdate({ _id: id, status: 'label_pending' }, { $set: { status: 'paid' } }, { new: true });
+    if (!claimed) return res.status(409).json({ success: false, message: 'Another retry is already running.' });
+    const ok = await generateLabelForShipment(claimed);
+    await claimed.save();
+    if (ok && claimed.userId) {
+      try {
+        const owner = await User.findById(claimed.userId).select('email');
+        if (owner?.email) await emailService.sendBookingConfirmation(owner.email, claimed, claimed.guestPhone);
+      } catch (error) { logger.warn('Label email after retry failed', error); }
+    }
+    res.status(ok ? 200 : 502).json({ success: ok, status: claimed.status, trackingNumber: claimed.trackingNumber,
+      ...(ok ? {} : { message: claimed.labelFailureMessage || 'The carrier could not create the label.', labelFailure: claimed.labelFailure }) });
   } catch (error) {
     next(error);
   }

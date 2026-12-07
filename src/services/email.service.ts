@@ -93,27 +93,27 @@ class EmailService {
       <div class="card">
         <div class="card-row">
           <span class="card-label">Shipment Number</span>
-          <span class="card-value">${shipment.shipmentNumber}</span>
+          <span class="card-value">${escapeHtml(String(shipment.shipmentNumber))}</span>
         </div>
         <div class="card-row">
           <span class="card-label">Tracking Number</span>
-          <span class="card-value">${shipment.trackingNumber || 'Pending'}</span>
+          <span class="card-value">${escapeHtml(String(shipment.trackingNumber || 'Pending'))}</span>
         </div>
         <div class="card-row">
           <span class="card-label">Carrier</span>
-          <span class="card-value">${shipment.selectedRate.carrierName} — ${shipment.selectedRate.serviceName}</span>
+          <span class="card-value">${escapeHtml(String(shipment.selectedRate.carrierName))} — ${escapeHtml(String(shipment.selectedRate.serviceName))}</span>
         </div>
         <div class="card-row">
           <span class="card-label">From</span>
-          <span class="card-value">${shipment.shipper.city}, ${shipment.shipper.province}</span>
+          <span class="card-value">${escapeHtml(String(shipment.shipper.city))}, ${escapeHtml(String(shipment.shipper.province))}</span>
         </div>
         <div class="card-row">
           <span class="card-label">To</span>
-          <span class="card-value">${shipment.recipient.city}, ${shipment.recipient.province}</span>
+          <span class="card-value">${escapeHtml(String(shipment.recipient.city))}, ${escapeHtml(String(shipment.recipient.province))}</span>
         </div>
         <div class="card-row">
           <span class="card-label">Est. Delivery</span>
-          <span class="card-value">${shipment.selectedRate.estimatedDelivery || (shipment.selectedRate.transitDays ? `${shipment.selectedRate.transitDays} business days` : 'Not provided by carrier')}</span>
+          <span class="card-value">${escapeHtml(String(shipment.selectedRate.estimatedDelivery || (shipment.selectedRate.transitDays ? `${shipment.selectedRate.transitDays} days` : 'Not provided by carrier')))}</span>
         </div>
         <div class="card-row">
           <span class="card-label">Total Paid</span>
@@ -121,7 +121,7 @@ class EmailService {
         </div>
       </div>
 
-      <a href="${process.env.FRONTEND_URL}/track?number=${shipment.trackingNumber}" class="btn">Track Your Shipment</a>
+      <a href="${process.env.FRONTEND_URL}/track?number=${encodeURIComponent(String(shipment.trackingNumber || ""))}" class="btn">Track Your Shipment</a>
       
       <div class="divider"></div>
       <p class="text"><strong>Cancellation Policy:</strong> Full refund if cancelled same day and documents unused. After 24 hours or pickup, written request required. $${CANCELLATION_DISPATCH_FEE.toFixed(2)} fee if cancelled on driver arrival.</p>
@@ -228,28 +228,28 @@ class EmailService {
     });
   }
 
-  async sendCancellationConfirmation(email: string, shipment: any, refundAmount: number): Promise<void> {
+  async sendCancellationConfirmation(email: string, shipment: any, refundAmount: number, currency = 'CAD'): Promise<void> {
     const content = `
       <div class="greeting">Shipment Cancellation Confirmed</div>
-      <p class="text">Your shipment <strong>${shipment.shipmentNumber}</strong> has been successfully cancelled.</p>
+      <p class="text">Your shipment <strong>${escapeHtml(String(shipment.shipmentNumber))}</strong> has been successfully cancelled.</p>
       
       <div class="card">
         <div class="card-row">
           <span class="card-label">Shipment Number</span>
-          <span class="card-value">${shipment.shipmentNumber}</span>
+          <span class="card-value">${escapeHtml(String(shipment.shipmentNumber))}</span>
         </div>
         <div class="card-row">
           <span class="card-label">Refund Amount</span>
-          <span class="card-value">$${refundAmount.toFixed(2)} CAD</span>
+          <span class="card-value">${refundAmount > 0 ? `$${refundAmount.toFixed(2)} ${escapeHtml(currency)}` : 'None'}</span>
         </div>
-        <div class="card-row">
+        ${refundAmount > 0 ? `<div class="card-row">
           <span class="card-label">Refund Timeline</span>
           <span class="card-value">3–5 business days</span>
         </div>
         <div class="card-row">
           <span class="card-label">Status</span>
           <span class="card-value"><span class="warning-badge">Refund Processing</span></span>
-        </div>
+        </div>` : ''}
       </div>
 
       <p class="text">If you have questions, please contact us at <a href="mailto:${COMPANY_EMAIL}">${COMPANY_EMAIL}</a>.</p>
@@ -272,24 +272,24 @@ class EmailService {
 
     const content = `
       <div class="greeting">${statusMessages[status] || 'Shipment Update'}</div>
-      <p class="text">There's an update on your shipment <strong>${shipment.shipmentNumber}</strong>.</p>
+      <p class="text">There's an update on your shipment <strong>${escapeHtml(String(shipment.shipmentNumber))}</strong>.</p>
       
       <div class="card">
         <div class="card-row">
           <span class="card-label">Tracking Number</span>
-          <span class="card-value">${shipment.trackingNumber}</span>
+          <span class="card-value">${escapeHtml(String(shipment.trackingNumber || ''))}</span>
         </div>
         <div class="card-row">
           <span class="card-label">Current Status</span>
-          <span class="card-value"><span class="status-badge">${status.replace(/_/g, ' ').toUpperCase()}</span></span>
+          <span class="card-value"><span class="status-badge">${escapeHtml(status.replace(/_/g, ' ').toUpperCase())}</span></span>
         </div>
         <div class="card-row">
           <span class="card-label">Carrier</span>
-          <span class="card-value">${shipment.selectedRate.carrierName}</span>
+          <span class="card-value">${escapeHtml(String(shipment.selectedRate.carrierName))}</span>
         </div>
       </div>
 
-      <a href="${process.env.FRONTEND_URL}/track?number=${shipment.trackingNumber}" class="btn">View Tracking Details</a>
+      <a href="${process.env.FRONTEND_URL}/track?number=${encodeURIComponent(String(shipment.trackingNumber || ''))}" class="btn">View Tracking Details</a>
     `;
 
     await this.send({
@@ -353,6 +353,19 @@ class EmailService {
       subject: `Contact form: ${msg.subject}`,
       html: this.getBaseTemplate(content, 'New contact message'),
     }, true);
+  }
+
+  /** Tells the support inbox that something needs a person (a refund that failed, a label that could not be bought). */
+  async sendOpsAlert(subject: string, lines: string[]): Promise<void> {
+    const content = `
+      <div class="greeting">Needs attention</div>
+      ${lines.map((line) => `<p class="text">${escapeHtml(line)}</p>`).join('')}
+    `;
+    await this.send({
+      to: process.env.OPS_ALERT_EMAIL || process.env.CONTACT_EMAIL || COMPANY_EMAIL,
+      subject: `[Pilot Courier] ${subject}`.slice(0, 200),
+      html: this.getBaseTemplate(content, 'Needs attention'),
+    });
   }
 
   private async send(options: EmailOptions, rethrow = false): Promise<void> {

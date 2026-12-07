@@ -85,6 +85,7 @@ function owned(extra = {}) {
 function matches(doc, filter) {
   return Object.entries(filter).every(([key, want]) => {
     if (key === '_id') return String(doc._id) === String(want);
+    if (key === '$or') return want.some((f) => matches(doc, f));
     const have = key.split('.').reduce((o, k) => (o == null ? o : o[k]), doc);
     if (want && typeof want === 'object' && !(want instanceof Date)) {
       if ('$elemMatch' in want) {
@@ -92,6 +93,7 @@ function matches(doc, filter) {
           v && typeof v === 'object' && '$gt' in v ? el[k] > v.$gt : el[k] === v));
       }
       if ('$exists' in want) return (have !== undefined) === want.$exists;
+      if ('$gt' in want) return have != null && have > want.$gt;
     }
     if (want === null) return have == null;
     return have === want;
@@ -453,23 +455,30 @@ test('the label email attaches the label and every stored document', async () =>
 });
 
 // ── maintenance ─────────────────────────────────────────────────────────────
-test('the cleanup job can only delete unpaid, ownerless guest bookings without a carrier order', async () => {
-  const filters = [];
-  stub(Shipment, 'deleteMany', async (filter) => { filters.push(filter); return {deletedCount: 1}; });
+test('the cleanup job can only delete unpaid, ownerless guest bookings without a carrier order, and closes open card payments first', async () => {
+  const finds = [];
+  const stale = [{_id: 'a'}, {_id: 'b', payment: {stripeIntentId: 'pi_open'}}, {_id: 'c', payment: {stripeIntentId: 'pi_paid'}}];
+  stub(Shipment, 'find', (filter) => { finds.push(filter); const q = {select: () => q, limit: async () => stale}; return q; });
+  const deletes = [];
+  stub(Shipment, 'deleteOne', async (filter) => { deletes.push(filter); return {deletedCount: 1}; });
+  stub(payment.stripe.paymentIntents, 'retrieve', async (intent) => ({id: intent, status: intent === 'pi_paid' ? 'succeeded' : 'requires_payment_method'}));
+  let cancelled = [];
+  stub(payment.stripe.paymentIntents, 'cancel', async (intent) => { cancelled.push(intent); return {}; });
   const removed = await maintenance.purgeUnpaidGuestBookings(Date.now());
-  assert.equal(removed, 2);
-  assert.equal(filters.length, 2);
-  for (const f of filters) {
+  assert.equal(removed, 2, 'the booking whose card payment already succeeded is kept');
+  assert.deepEqual(cancelled, ['pi_open']);
+  assert.deepEqual(deletes.map((f) => f._id), ['a', 'b']);
+  for (const f of [...finds, ...deletes]) {
     assert.equal(f.isGuest, true);
     assert.equal(f.userId, null);
     assert.equal(f['payment.status'], 'pending');
     assert.equal(f.status, 'pending_payment');
     assert.deepEqual(f.netparcelOrderId, {$exists: false});
   }
-  const ageHours = (f) => (Date.now() - f.createdAt.$lt.getTime()) / 3_600_000;
-  assert.ok(Math.abs(ageHours(filters[0]) - 48) < 0.1);
-  assert.ok(Math.abs(ageHours(filters[1]) - 168) < 0.1);
-  assert.ok(filters[0]['payment.stripeIntentId'], 'bookings with a payment attempt get the longer grace period');
+  const [noAttempt, abandoned] = finds[0].$or;
+  assert.ok(noAttempt['payment.stripeIntentId'], 'bookings with a payment attempt get the longer grace period');
+  assert.ok(Math.abs((Date.now() - noAttempt.createdAt.$lt.getTime()) / 3_600_000 - 48) < 0.1);
+  assert.ok(Math.abs((Date.now() - abandoned.createdAt.$lt.getTime()) / 3_600_000 - 168) < 0.1);
 });
 
 test('reminders go out at 1h, 24h and 7d, once each, even with two servers racing', async () => {
@@ -528,6 +537,7 @@ test('staff can release a label only for a paid, unclaimed guest booking, and on
 });
 
 test('staff may cancel an unclaimed guest shipment, other users may not', async () => {
+  stub(payment.stripe.paymentIntents, 'retrieve', async () => ({id: 'pi_guest', status: 'canceled'}));
   const s = guestShipment(token());
   s.createdAt = new Date();
   let saved = false;
