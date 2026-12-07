@@ -32,6 +32,7 @@ const allowedOrigins = [
 ];
 
 
+
 app.use(cors({
   origin: (origin, callback) => {
     // allow server-to-server / curl with no origin
