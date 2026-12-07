@@ -2,12 +2,18 @@ import { Request, Response, NextFunction } from 'express';
 import mongoose from 'mongoose';
 import Shipment, { IShipment } from '../models/Shipment';
 import SavedQuote from '../models/SavedQuote';
+import User from '../models/User';
 import netparcelService, { CUSTOMS_EXPORT_REASONS, CUSTOMS_TAX_TYPES, DEFAULT_EXPORT_REASON, envelopePackage } from '../services/netparcel.service';
 import emailService from '../services/email.service';
+import { normalizeHsCode } from '../utils/hs-code';
 import logger from '../utils/logger';
 import { tagRates, normalizeDeliveryDate } from '../utils/rate-display';
 import { shippingCharge, isDomesticShipment } from '../utils/pricing';
-import { ownedShipment, requestError } from '../utils/shipment-access';
+import { ownedShipment, payableShipment, assertDocumentAccess, requestError } from '../utils/shipment-access';
+import {
+  GUEST_BODY_LIMIT_BYTES, GUEST_TOKEN_HEADER, RECOVERY_TOKEN_HEADER, guestMode, guestBookingAllowed,
+  hashToken, newToken, normalizeEmail, readToken,
+} from '../utils/guest';
 import { stripe, checkStripeIntent, settlePayment } from '../services/payment.service';
 import { isPostalFormatValid } from '../utils/postal';
 import { CANCELLATION_DISPATCH_FEE } from '../utils/company';
@@ -23,6 +29,13 @@ import { asString, escapeRegex, clampInt } from '../utils/sanitize';
 // the FedEx rows from a drop-off quote, which is also what bookShipment re-quotes.
 export const isDropOffOnlyService = (...names: unknown[]): boolean =>
   names.some(n => /^fedex\b/i.test(String(n ?? '').trim()));
+
+// Customs invoices and any other paperwork NetParcel returns besides the label. Held back like the label.
+const collectExtraDocuments = (docs: any): { name: string; base64: string }[] => !Array.isArray(docs) ? [] : docs
+  .filter((d: any) => d && typeof d.document_name === 'string' && d.document_name !== 'labels' &&
+    typeof d.base64_encoded_string === 'string' && d.base64_encoded_string.length > 0 && d.base64_encoded_string.length < 8_000_000)
+  .slice(0, 5)
+  .map((d: any) => ({ name: d.document_name.slice(0, 80), base64: d.base64_encoded_string }));
 
 export const generateLabelForShipment = async (shipment: IShipment): Promise<boolean> => {
   try {
@@ -50,10 +63,16 @@ export const generateLabelForShipment = async (shipment: IShipment): Promise<boo
         consignee_type: shipment.recipient.addressType || 'consumer',
         origin: {
           ...netparcelService.buildAddress(shipment.shipper),
+          // netParcel's field is "Company / Person" and it rejects the order ("Consignee Name Cannot be blank")
+          // when it is empty, after the customer has already paid. A person's name is a valid value.
+          company_name: shipment.shipper.company?.trim() || shipment.shipper.name,
+          address2: shipment.shipper.street2?.trim() || '', // null prints as the word "null" on the customs invoice
           address_type: shipment.shipper.isResidential ? 'residential' : null,
         },
         destination: {
           ...netparcelService.buildAddress(shipment.recipient),
+          company_name: shipment.recipient.company?.trim() || shipment.recipient.name,
+          address2: shipment.recipient.street2?.trim() || '',
           address_type: shipment.recipient.isResidential ? 'residential' : null,
           email: shipment.recipient.email,
           send_email_confirmation: !!shipment.recipient.email && shipment.notifyRecipient !== false,
@@ -78,7 +97,10 @@ export const generateLabelForShipment = async (shipment: IShipment): Promise<boo
         references: refs.slice(0, 3),
         generate_label: true,
         customs_invoice: shipment.shipmentType === 'international' && shipment.customsInvoice
-          ? netparcelService.buildCustomsInvoice(shipment.customsInvoice)
+          ? netparcelService.buildCustomsInvoice(shipment.customsInvoice, {
+            total: shipment.parcels.reduce((sum, p) => sum + (Number(p.weight) || 0) * (Number(p.quantity) || 1), 0),
+            unit: shipment.parcels[0]?.weightUnit === 'lbs' ? 'lbs' : 'kg',
+          })
           : undefined,
       },
     };
@@ -94,6 +116,7 @@ export const generateLabelForShipment = async (shipment: IShipment): Promise<boo
     if (labelDoc?.base64_encoded_string) {
       shipment.labelBase64 = labelDoc.base64_encoded_string;
     }
+    shipment.documents = collectExtraDocuments(npShipment.documents);
     return true;
   } catch (labelErr) {
     logger.warn(`Label generation failed for shipment ${shipment._id}, will need retry:`, labelErr);
@@ -551,22 +574,39 @@ export const getRates = async (req: Request, res: Response, next: NextFunction) 
   }
 };
 
-// ── POST /api/shipments/book ─────────────────────────────────────────────────
-export const bookShipment = async (req: Request, res: Response, next: NextFunction) => {
+// Everything a guest must satisfy before a booking record is created.
+const assertGuestBooking = (req: Request): { email: string; phone: string } => {
+  const unavailable = () => requestError(403, 'Guest checkout is not available. Please sign in to book.');
+  if (guestMode() === 'off') throw unavailable();
+  if (Number(req.headers['content-length'] || 0) > GUEST_BODY_LIMIT_BYTES) throw requestError(413, 'Request is too large.');
+  // Hidden spam-trap field: people leave it empty, form-filling bots do not.
+  if (typeof req.body?.website === 'string' && req.body.website.trim() !== '') throw requestError(400, 'Request rejected.');
+  const email = normalizeEmail(req.body?.guestEmail);
+  if (!email) throw requestError(400, 'A valid email address is required.');
+  if (!guestBookingAllowed(email)) throw unavailable();
+  if (req.body?.acceptTerms !== true) throw requestError(400, 'Please accept the Terms and Privacy Policy to continue.');
+  return { email, phone: typeof req.body?.guestPhone === 'string' ? req.body.guestPhone.trim().slice(0, 40) : '' };
+};
+
+// ── POST /api/shipments/book (signed in) and /api/shipments/guest/book (guest) ──
+const createBooking = (guest: boolean) => async (req: Request, res: Response, next: NextFunction) => {
   try {
     const {
       shipper, recipient, parcels, selectedRate,
-      shipmentType, guestEmail, guestPhone,
+      shipmentType,
       pickupDetails, specialServices, references,
       packagingType, customsInvoice, notifyRecipient,
     } = req.body;
-    const userId = (req as any).user?.userId;
+    // A guest booking ignores any sign-in: it is owned by nobody until it is claimed after payment.
+    const userId = guest ? undefined : (req as any).user?.userId;
+    const guestContact = guest ? assertGuestBooking(req) : null;
+    const guestToken = guest ? newToken() : null;
 
     if (references !== undefined && (!Array.isArray(references) || references.length > 3)) {
       return res.status(400).json({ success: false, message: 'A maximum of three customer references is supported.' });
     }
 
-    if (!userId) throw requestError(401, 'Authentication required.');
+    if (!guest && !userId) throw requestError(401, 'Authentication required.');
     if (!shipper || !recipient || !Array.isArray(parcels) || !parcels.length || !selectedRate) {
       throw requestError(400, 'Addresses, packages and a selected service are required.');
     }
@@ -581,6 +621,12 @@ export const bookShipment = async (req: Request, res: Response, next: NextFuncti
       if (!Array.isArray(customsInvoice.products) || !customsInvoice.products.length ||
           customsInvoice.products.some((p: any) => !p?.description || !p?.hsCode || !p?.madeIn)) {
         throw requestError(400, 'Each customs product needs a description, HS code and country of origin.');
+      }
+      // The carrier rejects a badly formatted HS code after payment, so refuse (or tidy) it now.
+      for (const product of customsInvoice.products) {
+        const hsCode = normalizeHsCode(product.hsCode);
+        if (!hsCode) throw requestError(400, `"${String(product.hsCode).slice(0, 20)}" is not a valid HS code. Use the format 4901.99 (at least 6 digits).`);
+        product.hsCode = hsCode;
       }
     }
     // Drop-off-only services (FedEx) are never sent to netParcel with a pickup, whatever the customer picked.
@@ -619,8 +665,11 @@ export const bookShipment = async (req: Request, res: Response, next: NextFuncti
     const shipment = await Shipment.create({
       shipmentNumber,
       userId: userId || undefined,
-      guestEmail: userId ? undefined : guestEmail,
-      guestPhone: userId ? undefined : guestPhone,
+      guestEmail: guestContact?.email,
+      guestPhone: guestContact?.phone,
+      isGuest: guest,
+      guestTokenHash: guestToken ? hashToken(guestToken) : undefined,
+      termsAcceptedAt: guest ? new Date() : undefined,
       shipper,
       recipient,
       parcels,
@@ -643,16 +692,21 @@ export const bookShipment = async (req: Request, res: Response, next: NextFuncti
       },
     });
 
+    // The raw guest token is shown once, here. Only its hash is stored.
+    if (guest) res.setHeader('Cache-Control', 'no-store');
     res.status(201).json({
       success: true,
       message: 'Shipment created. Proceed to payment.',
       shipmentId: shipment._id,
       shipmentNumber: shipment.shipmentNumber,
+      ...(guestToken ? { guestToken } : {}),
     });
   } catch (error) {
     next(error);
   }
 };
+export const bookShipment = createBooking(false);
+export const bookGuestShipment = createBooking(true);
 
 // ── POST /api/shipments/:id/confirm-payment ──────────────────────────────────
 export const confirmPayment = async (req: Request, res: Response, next: NextFunction) => {
@@ -660,7 +714,7 @@ export const confirmPayment = async (req: Request, res: Response, next: NextFunc
     const { id } = req.params;
     const { method, transactionId } = req.body;
 
-    const owned = await ownedShipment(req, id);
+    const owned = await payableShipment(req, id);
     if (method !== 'stripe' || typeof transactionId !== 'string' || transactionId !== owned.payment.stripeIntentId) {
       throw requestError(400, 'A verified Stripe payment is required. Use the PayPal capture endpoint for PayPal.');
     }
@@ -670,17 +724,25 @@ export const confirmPayment = async (req: Request, res: Response, next: NextFunc
     const shipment = await settlePayment(owned, 'stripe', intent.id);
     const labelGenerated = !!shipment.netparcelOrderId;
 
+    // Only the signed-in owner of a paid shipment may receive the label. A guest gets a receipt and a prompt to register.
+    const callerId = (req as any).user?.userId;
+    const releaseLabel = !!shipment.userId && !!callerId && String(shipment.userId) === callerId;
     res.json({
       success: true,
-      message: labelGenerated
-        ? 'Payment confirmed and label generated.'
-        : 'Payment confirmed. Your label is pending; contact support if it remains unavailable.',
+      message: !releaseLabel
+        ? 'Payment received. Create your free account to unlock your label and documents.'
+        : labelGenerated
+          ? 'Payment confirmed and label generated.'
+          : 'Payment confirmed. Your label is pending; contact support if it remains unavailable.',
+      ...(releaseLabel ? {} : { claimRequired: true }),
       shipment: {
         shipmentNumber: shipment.shipmentNumber,
         trackingNumber: shipment.trackingNumber,
         status: shipment.status,
-        labelUrl: shipment.labelUrl,
-        labelBase64: shipment.labelBase64 ? `data:application/pdf;base64,${shipment.labelBase64}` : null,
+        ...(releaseLabel ? {
+          labelUrl: shipment.labelUrl,
+          labelBase64: shipment.labelBase64 ? `data:application/pdf;base64,${shipment.labelBase64}` : null,
+        } : {}),
       },
     });
   } catch (error) {
@@ -750,9 +812,8 @@ export const downloadLabel = async (req: Request, res: Response, next: NextFunct
     const shipment = await Shipment.findById(id);
     if (!shipment) return res.status(404).json({ success: false, message: 'Shipment not found.' });
 
-    if (!shipment.userId || shipment.userId.toString() !== userId) {
-      return res.status(403).json({ success: false, message: 'Unauthorized.' });
-    }
+    // Signed in + owns it + paid, or nothing. This is the only place a label is released.
+    assertDocumentAccess(shipment, userId);
 
     // If we stored the base64 label, re-fetch from netParcel order if missing
     if (!shipment.labelBase64 && shipment.netparcelOrderId) {
@@ -783,13 +844,87 @@ export const downloadLabel = async (req: Request, res: Response, next: NextFunct
   }
 };
 
+// ── GET /api/shipments/:id/documents ─────────────────────────────────────────
+// Customs invoices and other paperwork: released by the same gate as the label.
+export const downloadDocuments = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { id } = req.params;
+    if (!/^[a-f\d]{24}$/i.test(id)) throw requestError(400, 'Invalid shipment ID.');
+    const shipment = await Shipment.findById(id).select('+documents');
+    if (!shipment) throw requestError(404, 'Shipment not found.');
+    assertDocumentAccess(shipment, (req as any).user?.userId);
+    res.json({
+      success: true,
+      shipmentNumber: shipment.shipmentNumber,
+      documents: (shipment.documents || []).map((d) => ({ name: d.name, document: `data:application/pdf;base64,${d.base64}` })),
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// ── POST /api/shipments/:id/claim ────────────────────────────────────────────
+// Attaches a paid guest shipment to the signed-in account, exactly once. The proof is either the guest token
+// (header) or a recovery-link token (header). One conditional database update decides the winner, so two
+// tabs or a replayed request cannot both succeed. Both tokens are destroyed by the update.
+export const claimShipment = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { id } = req.params;
+    const userId = (req as any).user?.userId;
+    if (!userId) throw requestError(401, 'Authentication required.');
+    if (!/^[a-f\d]{24}$/i.test(id)) throw requestError(400, 'Invalid shipment ID.');
+    const notClaimable = () => requestError(404, 'This shipment cannot be claimed. It may already be attached to an account.');
+
+    const guestToken = readToken(req, GUEST_TOKEN_HEADER);
+    const recoveryToken = readToken(req, RECOVERY_TOKEN_HEADER);
+    if (!guestToken && !recoveryToken) throw notClaimable();
+    const now = new Date();
+    const proof = guestToken
+      ? { guestTokenHash: hashToken(guestToken) }
+      : { recoveryTokens: { $elemMatch: { hash: hashToken(recoveryToken as string), expiresAt: { $gt: now } } } };
+
+    const claimed = await Shipment.findOneAndUpdate(
+      { _id: id, isGuest: true, userId: null, 'payment.status': 'completed', ...proof },
+      { $set: { userId, claimedAt: now }, $unset: { guestTokenHash: '', recoveryTokens: '' } },
+      { new: true },
+    );
+    if (!claimed) throw notClaimable();
+
+    // The shipment is the customer's now, so the label can be emailed. Email trouble never undoes the claim.
+    try {
+      const [full, account] = await Promise.all([
+        Shipment.findById(id).select('+documents'),
+        User.findById(userId).select('email'),
+      ]);
+      if (full && account?.email) await emailService.sendLabelDelivery(account.email, full);
+      if (full?.guestEmail && account?.email && full.guestEmail.toLowerCase() !== account.email.toLowerCase()) {
+        await emailService.sendClaimNotice(full.guestEmail, full);
+      }
+    } catch (mailError) {
+      logger.warn(`Claim emails failed for shipment ${id}`, mailError);
+    }
+
+    res.json({ success: true, message: 'Shipment attached to your account.', shipmentId: String(claimed._id), shipmentNumber: claimed.shipmentNumber });
+  } catch (error) {
+    next(error);
+  }
+};
+
 // ── POST /api/shipments/:id/cancel ───────────────────────────────────────────
 export const cancelShipment = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { reason } = req.body;
 
-    // Owner-only: ownerless (legacy guest) shipments are refused, as for labels and invoices
-    const shipment = await ownedShipment(req, req.params.id);
+    // Owner-only. Staff may also cancel a guest shipment nobody has claimed yet (the customer has no account).
+    let shipment: IShipment;
+    if ((req as any).user?.role === 'admin') {
+      if (!/^[a-f\d]{24}$/i.test(req.params.id)) throw requestError(400, 'Invalid shipment ID.');
+      const found = await Shipment.findById(req.params.id);
+      if (!found) throw requestError(404, 'Shipment not found.');
+      shipment = found;
+    } else {
+      shipment = await ownedShipment(req, req.params.id);
+    }
 
     const cancellableStatuses = ['pending_payment', 'paid', 'label_generated', 'pickup_scheduled'];
     if (!cancellableStatuses.includes(shipment.status)) {

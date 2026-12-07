@@ -143,6 +143,88 @@ class EmailService {
     }
   }
 
+  // ── Guest checkout ────────────────────────────────────────────────────────
+  // A guest owns nothing until they register, so the receipt and reminder never carry the label or any document.
+  private shipmentCard(shipment: any, totalLabel = 'Total Paid'): string {
+    return `
+      <div class="card">
+        <div class="card-row"><span class="card-label">Shipment Number</span><span class="card-value">${escapeHtml(String(shipment.shipmentNumber))}</span></div>
+        <div class="card-row"><span class="card-label">Tracking Number</span><span class="card-value">${escapeHtml(String(shipment.trackingNumber || 'Pending'))}</span></div>
+        <div class="card-row"><span class="card-label">Service</span><span class="card-value">${escapeHtml(`${shipment.selectedRate.carrierName} — ${shipment.selectedRate.serviceName}`)}</span></div>
+        <div class="card-row"><span class="card-label">From</span><span class="card-value">${escapeHtml(`${shipment.shipper.city}, ${shipment.shipper.province}`)}</span></div>
+        <div class="card-row"><span class="card-label">To</span><span class="card-value">${escapeHtml(`${shipment.recipient.city}, ${shipment.recipient.province}`)}</span></div>
+        <div class="card-row"><span class="card-label">${totalLabel}</span><span class="card-value">$${Number(shipment.payment.amount).toFixed(2)} ${escapeHtml(String(shipment.payment.currency))}</span></div>
+      </div>`;
+  }
+
+  async sendGuestReceipt(email: string, shipment: any, claimUrl: string): Promise<void> {
+    const content = `
+      <div class="greeting">Payment received ✅</div>
+      <p class="text">Thank you for choosing Pilot Courier. Your payment is confirmed and your shipment is booked.</p>
+      ${this.shipmentCard(shipment)}
+      <p class="text"><strong>One more step:</strong> create your free account to unlock your shipping label and documents. They are released only to the account that owns the shipment, so your label stays private.</p>
+      <a href="${escapeHtml(claimUrl)}" class="btn">Create your account &amp; get your label</a>
+      <p class="text" style="font-size:12px;color:#6b7280">This link works for 30 days and only reopens the sign-up page for this shipment. If you already have an account, you can sign in on the same page.</p>
+      <div class="divider"></div>
+      <p class="text"><strong>Cancellation Policy:</strong> Full refund if cancelled same day and documents unused. After 24 hours or pickup, written request required. $${CANCELLATION_DISPATCH_FEE.toFixed(2)} fee if cancelled on driver arrival.</p>
+    `;
+    await this.send({
+      to: email,
+      subject: `Payment received — ${shipment.shipmentNumber} | Pilot Courier`,
+      html: this.getBaseTemplate(content, 'Payment Received'),
+    });
+  }
+
+  async sendGuestReminder(email: string, shipment: any, claimUrl: string): Promise<void> {
+    const content = `
+      <div class="greeting">Your shipping label is waiting</div>
+      <p class="text">You paid for shipment <strong>${escapeHtml(String(shipment.shipmentNumber))}</strong>, but it is not attached to an account yet, so the label has not been released. Create your free account to download it.</p>
+      <a href="${escapeHtml(claimUrl)}" class="btn">Get my label</a>
+      <p class="text" style="font-size:12px;color:#6b7280">Need help? Reply to this email or write to ${COMPANY_EMAIL}.</p>
+    `;
+    await this.send({
+      to: email,
+      subject: `Your label is waiting — ${shipment.shipmentNumber} | Pilot Courier`,
+      html: this.getBaseTemplate(content, 'Your label is waiting'),
+    });
+  }
+
+  /** Sent only once the shipment belongs to a signed-in account (after the claim, or when staff release it). */
+  async sendLabelDelivery(email: string, shipment: any): Promise<void> {
+    const content = `
+      <div class="greeting">Your label and documents are ready ✅</div>
+      <p class="text">Print your label and attach it securely to the parcel. The same files are always available in your account.</p>
+      ${this.shipmentCard(shipment)}
+      <a href="${escapeHtml(String(process.env.FRONTEND_URL || ''))}/account" class="btn">Open my account</a>
+    `;
+    const attachments: NonNullable<EmailOptions['attachments']> = [];
+    if (shipment.labelBase64) {
+      attachments.push({ filename: `label-${shipment.shipmentNumber}.pdf`, content: shipment.labelBase64, encoding: 'base64', contentType: 'application/pdf' });
+    }
+    for (const [index, doc] of (shipment.documents || []).entries()) {
+      attachments.push({ filename: `${String(doc.name).replace(/[^\w.-]+/g, '_')}-${shipment.shipmentNumber}-${index + 1}.pdf`, content: doc.base64, encoding: 'base64', contentType: 'application/pdf' });
+    }
+    await this.send({
+      to: email,
+      subject: `Your label — ${shipment.shipmentNumber} | Pilot Courier`,
+      html: this.getBaseTemplate(content, 'Your label'),
+      attachments,
+    });
+  }
+
+  async sendClaimNotice(email: string, shipment: any): Promise<void> {
+    const content = `
+      <div class="greeting">Your shipment was added to an account</div>
+      <p class="text">Shipment <strong>${escapeHtml(String(shipment.shipmentNumber))}</strong> was attached to a Pilot Courier account. If this was you, no action is needed.</p>
+      <p class="text">If it was not you, contact us right away at ${COMPANY_EMAIL}.</p>
+    `;
+    await this.send({
+      to: email,
+      subject: `Shipment ${shipment.shipmentNumber} was added to an account | Pilot Courier`,
+      html: this.getBaseTemplate(content, 'Shipment added to an account'),
+    });
+  }
+
   async sendCancellationConfirmation(email: string, shipment: any, refundAmount: number): Promise<void> {
     const content = `
       <div class="greeting">Shipment Cancellation Confirmed</div>

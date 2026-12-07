@@ -2,6 +2,7 @@ import Stripe from 'stripe';
 import Shipment, { IShipment } from '../models/Shipment';
 import { requestError } from '../utils/shipment-access';
 import logger from '../utils/logger';
+import { RECOVERY_TOKEN_DAYS, MAX_RECOVERY_TOKENS, hashToken, newToken, intentOwnerMarker, recoveryUrl } from '../utils/guest';
 
 export const stripe = new Stripe(process.env.STRIPE_SECRET_KEY || 'sk_test_placeholder', { apiVersion: '2024-04-10' as any });
 // Stripe amounts use currency minor units, including its ISK/UGX compatibility rules.
@@ -31,7 +32,7 @@ export function requirePayable(shipment: IShipment) {
 }
 export function checkStripeIntent(pi: Stripe.PaymentIntent, shipment: IShipment): { ok: boolean } {
   return { ok: !!shipment.payment.priceVerified && pi.id === shipment.payment.stripeIntentId &&
-    pi.metadata?.shipmentId === String(shipment._id) && pi.metadata?.userId === String(shipment.userId) &&
+    pi.metadata?.shipmentId === String(shipment._id) && pi.metadata?.userId === intentOwnerMarker(shipment) &&
     pi.status === 'succeeded' && pi.currency === shipment.payment.currency.toLowerCase() &&
     pi.amount === toMinorUnits(shipment.payment.amount, shipment.payment.currency) && pi.amount_received === pi.amount };
 }
@@ -71,8 +72,26 @@ export async function settlePayment(shipment: IShipment, method: 'stripe' | 'pay
   // Email failure must not undo a verified payment or trigger a second booking.
   try {
     const emailService = (await import('./email.service')).default;
-    const email = claimed.guestEmail || claimed.recipient.email;
-    if (email) await emailService.sendBookingConfirmation(email, claimed, claimed.guestPhone);
+    if (claimed.isGuest && !claimed.userId) {
+      // A guest receipt never carries the label: documents are released only after the customer registers.
+      if (claimed.guestEmail) {
+        const token = await issueRecoveryToken(claimed._id);
+        await emailService.sendGuestReceipt(claimed.guestEmail, claimed, recoveryUrl(claimed._id, token));
+      }
+    } else {
+      const email = claimed.guestEmail || claimed.recipient.email;
+      if (email) await emailService.sendBookingConfirmation(email, claimed, claimed.guestPhone);
+    }
   } catch (error) { logger.warn('Booking confirmation email failed', error); }
   return claimed;
+}
+
+// A single-purpose link token that can only reopen "register or sign in" for one shipment. It is hashed at
+// rest, expires after RECOVERY_TOKEN_DAYS and is destroyed when the shipment is claimed.
+export async function issueRecoveryToken(shipmentId: unknown): Promise<string> {
+  const token = newToken();
+  await Shipment.updateOne({ _id: shipmentId, isGuest: true, userId: null }, {
+    $push: { recoveryTokens: { $each: [{ hash: hashToken(token), expiresAt: new Date(Date.now() + RECOVERY_TOKEN_DAYS * 86_400_000) }], $slice: -MAX_RECOVERY_TOKENS } },
+  });
+  return token;
 }

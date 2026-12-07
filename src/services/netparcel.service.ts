@@ -90,6 +90,9 @@ export const CUSTOMS_TAX_TYPES = ['EIN', 'GBVAT', 'IOSS', 'SSN', 'VAT', 'VOEC'];
 interface NpCustomsInvoice {
   reason_for_export: string;
   invoice_currency: string;
+  // Duties and taxes are billed to the receiver (netParcel's own default). The API rejects an international
+  // order with "Unable to process JSON Ship Request" unless this and a weight on every item are present.
+  bill_to: 'Consignee';
   tax_type?: string;
   tax_id?: string;
   items: Array<{
@@ -98,6 +101,8 @@ interface NpCustomsInvoice {
     origin_country_code: string;
     quantity: number;
     unit_price: number;
+    weight: number;
+    weightUnit: 'kgs' | 'lbs';
     cusma: boolean;
     section232: boolean;
   }>;
@@ -335,11 +340,17 @@ class NetParcelService {
       section232?: boolean;
       unitPrice: number;
     }>;
-  }): NpCustomsInvoice {
+  }, shipmentWeight?: { total: number; unit: 'kg' | 'lbs' }): NpCustomsInvoice {
+    // The customer enters no per-item weight, so the parcel weight is shared across the product lines.
+    // The printed customs invoice shows the shipment's own total weight, not these figures.
+    const lines = Math.max(1, (invoice.products || []).length);
+    const itemWeight = Math.max(0.01, Math.round(((shipmentWeight?.total || 0) / lines) * 100) / 100);
+    const weightUnit = shipmentWeight?.unit === 'lbs' ? 'lbs' : 'kgs';
     const taxType = invoice.taxType && CUSTOMS_TAX_TYPES.includes(invoice.taxType) ? invoice.taxType : undefined;
     return {
       reason_for_export: invoice.reasonForExport || DEFAULT_EXPORT_REASON,
       invoice_currency: invoice.currency || 'CAD',
+      bill_to: 'Consignee',
       ...(taxType ? { tax_type: taxType } : {}),
       ...(taxType && invoice.taxId ? { tax_id: invoice.taxId } : {}),
       items: (invoice.products || []).map((p) => ({
@@ -348,6 +359,8 @@ class NetParcelService {
         origin_country_code: p.madeIn,
         quantity: p.quantity,
         unit_price: p.unitPrice,
+        weight: itemWeight,
+        weightUnit,
         // Never forward a CUSMA claim for goods not Made In the US/Canada/Mexico, even if a client sent one
         cusma: CUSMA_COUNTRIES.includes(p.madeIn) && !!p.cusma,
         section232: !!p.section232,

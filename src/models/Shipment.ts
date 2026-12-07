@@ -111,6 +111,13 @@ export interface IShipment extends Document {
   userId?: mongoose.Types.ObjectId;
   guestEmail?: string;
   guestPhone?: string;
+  // Guest checkout. Hashes are never selected by default and never returned by any endpoint.
+  isGuest?: boolean;
+  guestTokenHash?: string;
+  recoveryTokens?: { hash: string; expiresAt: Date }[];
+  guestRemindersSent?: number;
+  claimedAt?: Date;
+  termsAcceptedAt?: Date;
   shipper: IAddress;
   recipient: IAddress;
   parcels: IParcel[];
@@ -127,6 +134,7 @@ export interface IShipment extends Document {
   trackingNumber?: string;
   labelUrl?: string;
   labelBase64?: string;
+  documents?: { name: string; base64: string }[];
   netparcelOrderId?: number;
   payment: {
     method?: 'stripe' | 'paypal' | 'wise' | 'remitly';
@@ -254,6 +262,12 @@ const ShipmentSchema = new Schema<IShipment>(
     userId: { type: Schema.Types.ObjectId, ref: 'User' },
     guestEmail: { type: String },
     guestPhone: { type: String },
+    isGuest: { type: Boolean, default: false },
+    guestTokenHash: { type: String, select: false },
+    recoveryTokens: { type: [{ _id: false, hash: String, expiresAt: Date }], select: false },
+    guestRemindersSent: { type: Number, default: 0 },
+    claimedAt: { type: Date },
+    termsAcceptedAt: { type: Date },
     shipper: { type: AddressSchema, required: true },
     recipient: { type: AddressSchema, required: true },
     parcels: [ParcelSchema],
@@ -278,6 +292,7 @@ const ShipmentSchema = new Schema<IShipment>(
     trackingNumber: { type: String },
     labelUrl: { type: String },
     labelBase64: { type: String },
+    documents: { type: [{ _id: false, name: String, base64: String }], select: false },
     netparcelOrderId: { type: Number },
     payment: {
       method: { type: String, enum: ['stripe', 'paypal', 'wise', 'remitly'] },
@@ -316,5 +331,9 @@ ShipmentSchema.pre('save', function (next) {
   }
   next();
 });
+
+// Guest checkout lookups: by token hash (claim/pay) and the unclaimed/unpaid sweeps.
+ShipmentSchema.index({ guestTokenHash: 1 }, { sparse: true });
+ShipmentSchema.index({ isGuest: 1, userId: 1, 'payment.status': 1, createdAt: 1 });
 
 export default mongoose.model<IShipment>('Shipment', ShipmentSchema);

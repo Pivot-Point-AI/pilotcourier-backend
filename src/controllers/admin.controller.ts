@@ -179,3 +179,43 @@ export const getNewsletterSubscribers = async (_req: Request, res: Response, nex
     next(error);
   }
 };
+
+// GET /api/admin/shipments/unclaimed
+// Guest shipments that are paid but not yet attached to an account, oldest first, so staff can follow up.
+// The list never includes label data.
+export const getUnclaimedShipments = async (_req: Request, res: Response, next: NextFunction) => {
+  try {
+    const shipments = await Shipment.find({ isGuest: true, userId: null, 'payment.status': 'completed', status: { $ne: 'cancelled' } })
+      .select('shipmentNumber trackingNumber guestEmail guestPhone status selectedRate.carrierName selectedRate.serviceName payment.amount payment.currency payment.paidAt guestRemindersSent createdAt')
+      .sort({ 'payment.paidAt': 1 })
+      .limit(200)
+      .lean();
+    res.json({ success: true, count: shipments.length, shipments });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// POST /api/admin/shipments/:id/release-label
+// Staff override for a paid guest who cannot register: emails the label to the address on the booking.
+// The action is recorded in the shipment history, and the label is sent to the booking's own email only.
+export const releaseGuestLabel = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { id } = req.params;
+    if (!/^[a-f\d]{24}$/i.test(id)) return res.status(400).json({ success: false, message: 'Invalid shipment ID.' });
+    const shipment = await Shipment.findById(id).select('+documents');
+    if (!shipment || !shipment.isGuest || shipment.userId) {
+      return res.status(404).json({ success: false, message: 'No unclaimed guest shipment with that ID.' });
+    }
+    if (shipment.payment.status !== 'completed' || !shipment.guestEmail) {
+      return res.status(409).json({ success: false, message: 'The shipment must be paid and have a booking email.' });
+    }
+    await emailService.sendLabelDelivery(shipment.guestEmail, shipment);
+    await Shipment.updateOne({ _id: shipment._id }, { $push: { statusHistory: {
+      status: shipment.status, timestamp: new Date(), note: `Label released to the booking email by staff (${(req as any).user?.userId})`,
+    } } });
+    res.json({ success: true, message: 'Label emailed to the booking address.' });
+  } catch (error) {
+    next(error);
+  }
+};

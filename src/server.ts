@@ -10,6 +10,7 @@ import routes from './routes';
 import { notFound, errorHandler } from './middleware/error.middleware';
 import logger from './utils/logger';
 import { assertRequiredEnv } from './config/env';
+import { startGuestMaintenance } from './services/guest-maintenance';
 
 const app = express();
 
@@ -81,6 +82,7 @@ const start = async () => {
   // Fail the deploy loudly if a required secret is missing instead of running on a public default.
   assertRequiredEnv();
   await connectDB();
+  startGuestMaintenance();
   app.listen(PORT, () => {
     logger.info(`🚀 Pilot Courier API running on port ${PORT} [${process.env.NODE_ENV || 'development'}]`);
   });

@@ -2,7 +2,8 @@ import { Request, Response, NextFunction } from 'express';
 import Stripe from 'stripe';
 import axios from 'axios';
 import Shipment from '../models/Shipment';
-import { ownedShipment, requestError } from '../utils/shipment-access';
+import { ownedShipment, payableShipment, requestError } from '../utils/shipment-access';
+import { intentOwnerMarker } from '../utils/guest';
 import { stripe, toMinorUnits, paypalAmount, requirePayable, checkStripeIntent, checkPayPalCapture, settlePayment } from '../services/payment.service';
 import logger from '../utils/logger';
 
@@ -16,12 +17,13 @@ async function reserveMethod(shipment: any, method: 'stripe' | 'paypal') {
 }
 export const createStripeIntent = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const shipment = await reserveMethod(await ownedShipment(req, req.body.shipmentId), 'stripe');
+    // Card payment is open to the signed-in owner and to the holder of a guest shipment's token.
+    const shipment = await reserveMethod(await payableShipment(req, req.body.shipmentId), 'stripe');
     const pi = shipment.payment.stripeIntentId
       ? await stripe.paymentIntents.retrieve(shipment.payment.stripeIntentId)
       : await stripe.paymentIntents.create({
         amount: toMinorUnits(shipment.payment.amount, shipment.payment.currency), currency: shipment.payment.currency.toLowerCase(),
-        metadata: { shipmentId: String(shipment._id), userId: String(shipment.userId), shipmentNumber: shipment.shipmentNumber },
+        metadata: { shipmentId: String(shipment._id), userId: intentOwnerMarker(shipment), shipmentNumber: shipment.shipmentNumber },
         automatic_payment_methods: { enabled: true },
       }, { idempotencyKey: `shipment-${shipment._id}-stripe` });
     const bound = await Shipment.updateOne({ _id: shipment._id, status: 'pending_payment', 'payment.status': 'pending' }, { $set: { 'payment.stripeIntentId': pi.id } });

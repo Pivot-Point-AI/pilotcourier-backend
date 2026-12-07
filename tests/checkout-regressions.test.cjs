@@ -91,7 +91,7 @@ test('international customs invoice uses the documented netParcel field names',a
  const s=document();s.shipmentType='international';
  s.customsInvoice={reasonForExport:'Sale',taxType:'VAT',taxId:'GB123456789',currency:'USD',totalValue:40,products:[{quantity:2,description:'Cotton T-shirt',hsCode:'6109.10',madeIn:'CA',cusma:true,section232:true,unitPrice:20,totalPrice:40}]};
  await controller.generateLabelForShipment(s);
- assert.deepEqual(sent.ship.customs_invoice,{reason_for_export:'Sale',invoice_currency:'USD',tax_type:'VAT',tax_id:'GB123456789',items:[{description:'Cotton T-shirt',harmonized_code:'6109.10',origin_country_code:'CA',quantity:2,unit_price:20,cusma:true,section232:true}]});
+ assert.deepEqual(sent.ship.customs_invoice,{reason_for_export:'Sale',invoice_currency:'USD',bill_to:'Consignee',tax_type:'VAT',tax_id:'GB123456789',items:[{description:'Cotton T-shirt',harmonized_code:'6109.10',origin_country_code:'CA',quantity:2,unit_price:20,weight:5,weightUnit:'lbs',cusma:true,section232:true}]});
  s.customsInvoice.taxType='HST';await controller.generateLabelForShipment(s);assert.equal(sent.ship.customs_invoice.tax_type,undefined);assert.equal(sent.ship.customs_invoice.tax_id,undefined);
  delete s.customsInvoice.reasonForExport;await controller.generateLabelForShipment(s);assert.equal(sent.ship.customs_invoice.reason_for_export,'Sale');
 });

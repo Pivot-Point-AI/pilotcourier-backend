@@ -13,9 +13,16 @@ import {
   getTickets, createTicket,
   getSavedQuotes, deleteSavedQuote,
 } from '../controllers/auth.controller';
-import { getRates, bookShipment, confirmPayment, trackShipment, cancelShipment, getMyShipments, downloadLabel } from '../controllers/shipment.controller';
+import {
+  getRates, bookShipment, bookGuestShipment, confirmPayment, claimShipment, trackShipment, cancelShipment,
+  getMyShipments, downloadLabel, downloadDocuments,
+} from '../controllers/shipment.controller';
+import { getPublicConfig } from '../controllers/config.controller';
 import { createStripeIntent, stripeWebhook, createPayPalOrder, capturePayPalOrder } from '../controllers/payment.controller';
-import { getAllShipments, getDashboardStats, updateShipmentStatus, overridePrice, getAllUsers, getNewsletterSubscribers } from '../controllers/admin.controller';
+import {
+  getAllShipments, getDashboardStats, updateShipmentStatus, overridePrice, getAllUsers, getNewsletterSubscribers,
+  getUnclaimedShipments, releaseGuestLabel,
+} from '../controllers/admin.controller';
 import { authenticate, optionalAuth, requireAdmin } from '../middleware/auth.middleware';
 
 const router = Router();
@@ -86,18 +93,41 @@ router.post('/auth/tickets', authenticate, createTicket);
 router.get('/auth/quotes', authenticate, getSavedQuotes);
 router.delete('/auth/quotes/:quoteId', authenticate, deleteSavedQuote);
 
+// ── Guest checkout limits ─────────────────────────────────────────────────────
+// A guest booking creates a record, a payment attempt opens a Stripe intent, and a claim tests a secret.
+// Each gets its own strict per-IP limit so none of them can be used for bulk junk, card testing or guessing.
+const guestBookLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000, max: 10, standardHeaders: true, legacyHeaders: false,
+  message: tooMany('Too many booking attempts. Please try again later or contact support.'),
+});
+const paymentAttemptLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, max: 30, standardHeaders: true, legacyHeaders: false,
+  message: tooMany('Too many payment attempts. Please wait a few minutes and try again.'),
+});
+const claimLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, max: 20, standardHeaders: true, legacyHeaders: false,
+  message: tooMany('Too many attempts. Please try again in a few minutes.'),
+});
+
+// ── Public config ─────────────────────────────────────────────────────────────
+router.get('/config/public', getPublicConfig);
+
 // ── Shipments ─────────────────────────────────────────────────────────────────
 router.post('/shipments/rates', optionalAuth, getRates);
 router.post('/shipments/book', authenticate, bookShipment);
-router.post('/shipments/:id/confirm-payment', authenticate, confirmPayment);
+router.post('/shipments/guest/book', guestBookLimiter, bookGuestShipment);
+// Owner (signed in) or guest-token holder; the controller decides what a guest may receive back.
+router.post('/shipments/:id/confirm-payment', optionalAuth, paymentAttemptLimiter, confirmPayment);
+router.post('/shipments/:id/claim', authenticate, claimLimiter, claimShipment);
 router.get('/shipments/track/:trackingNumber', trackShipment);
 router.post('/shipments/:id/cancel', authenticate, cancelShipment);
 router.get('/shipments/my', authenticate, getMyShipments);
 router.get('/shipments/:id/invoice', authenticate, downloadInvoice);
 router.get('/shipments/:id/label', authenticate, downloadLabel);
+router.get('/shipments/:id/documents', authenticate, downloadDocuments);
 
 // ── Payments ──────────────────────────────────────────────────────────────────
-router.post('/payments/stripe/intent', authenticate, createStripeIntent);
+router.post('/payments/stripe/intent', optionalAuth, paymentAttemptLimiter, createStripeIntent);
 router.post('/payments/stripe/webhook', stripeWebhook);
 router.post('/payments/paypal/order', authenticate, createPayPalOrder);
 router.post('/payments/paypal/capture', authenticate, capturePayPalOrder);
@@ -105,6 +135,8 @@ router.post('/payments/paypal/capture', authenticate, capturePayPalOrder);
 // ── Admin ─────────────────────────────────────────────────────────────────────
 router.get('/admin/dashboard', authenticate, requireAdmin, getDashboardStats);
 router.get('/admin/shipments', authenticate, requireAdmin, getAllShipments);
+router.get('/admin/shipments/unclaimed', authenticate, requireAdmin, getUnclaimedShipments);
+router.post('/admin/shipments/:id/release-label', authenticate, requireAdmin, releaseGuestLabel);
 router.patch('/admin/shipments/:id/status', authenticate, requireAdmin, updateShipmentStatus);
 router.patch('/admin/shipments/:id/price', authenticate, requireAdmin, overridePrice);
 router.get('/admin/users', authenticate, requireAdmin, getAllUsers);
