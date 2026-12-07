@@ -192,7 +192,26 @@ const resolveDeliveryDate = (rawDate: string, rawTransit: string | number | unde
 };
 
 // P.O. Box, case postale, general delivery / poste restante. "Box" alone needs a number so "Boxwood Dr" passes.
-const PO_BOX = /\b(?:p\.?\s*o\.?\s*box|post\s+office\s+box|postal\s+box|box\s*#?\s*\d+|c\.?\s*p\.?\s+\d+|case\s+postale|general\s+delivery|poste\s+restante)\b/i;
+// "box\s*(?:#\s*)?\d+" (not "box\s*#?\s*\d+"): two adjacent \s* make a long run of spaces take quadratic time.
+const PO_BOX = /\b(?:p\.?\s*o\.?\s*box|post\s+office\s+box|postal\s+box|box\s*(?:#\s*)?\d+|c\.?\s*p\.?\s+\d+|case\s+postale|general\s+delivery|poste\s+restante)\b/i;
+
+// Address text goes through regexes and on to NetParcel, so bound every field before any of that runs.
+// An unbounded street or city would otherwise let one anonymous request tie up the single-threaded server.
+const ADDRESS_TEXT_MAX: Record<string, number> = {
+  Name: 150, Company: 150, Street: 200, Street2: 200, City: 150, Province: 80, Postal: 20, Phone: 40, Email: 254,
+};
+/** Name of the first address field that is not text or is too long, or null when all are fine. */
+export const overlongAddressField = (body: Record<string, any>): string | null => {
+  for (const prefix of ['origin', 'destination']) {
+    for (const [suffix, max] of Object.entries(ADDRESS_TEXT_MAX)) {
+      const value = body?.[prefix + suffix];
+      if (value === undefined || value === null) continue;
+      if (typeof value !== 'string' && typeof value !== 'number') return prefix + suffix;
+      if (String(value).length > max) return prefix + suffix;
+    }
+  }
+  return null;
+};
 // First letter of a Canadian postal code -> province/territory (X is shared by NT and NU).
 const CA_POSTAL_PROVINCES: Record<string, string[]> = {
   A: ['NL'], B: ['NS'], C: ['PE'], E: ['NB'], G: ['QC'], H: ['QC'], J: ['QC'], K: ['ON'], L: ['ON'], M: ['ON'], N: ['ON'], P: ['ON'],
@@ -236,6 +255,11 @@ export const getRates = async (req: Request, res: Response, next: NextFunction) 
 
     if (![shipperType, consigneeType].every(type => type === 'consumer' || type === 'business')) {
       return res.status(400).json({ success: false, message: 'Party type must be consumer or business.' });
+    }
+    // Before any regex touches the address text (see ADDRESS_TEXT_MAX)
+    const badAddressField = overlongAddressField(req.body);
+    if (badAddressField) {
+      return res.status(400).json({ success: false, message: 'An address field is too long or not text. Please shorten it and try again.' });
     }
     for (const [label, country, postal, city] of [
       ['Origin', originCountry, originPostal, originCity],
@@ -335,7 +359,8 @@ export const getRates = async (req: Request, res: Response, next: NextFunction) 
     // Geo lookups (e.g. zippopotam.us) can return neighborhood-qualified names like
     // "Ajax East" for a postal code whose canonical municipality is "Ajax" — netParcel's
     // carrier-matching expects the canonical city, so strip trailing directional suffixes.
-    const cleanCity = (c: string) => (c || '').replace(/\s+(North\s?East|North\s?West|South\s?East|South\s?West|East|West|North|South)$/i, '').trim();
+    // A single \s (not \s+) keeps this linear on a long run of spaces; trim() removes any extra spaces left behind.
+    const cleanCity = (c: string) => (c || '').replace(/\s(North\s?East|North\s?West|South\s?East|South\s?West|East|West|North|South)$/i, '').trim();
 
     // Address checks netParcel's API does not do at quote time (its Rate & Ship form does): couriers cannot pick up
     // from or deliver to a P.O. Box, and a Canadian postal code's first letter fixes the province.
