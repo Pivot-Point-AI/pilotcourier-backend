@@ -2,6 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import Shipment from '../models/Shipment';
 import User from '../models/User';
 import NewsletterSubscriber from '../models/NewsletterSubscriber';
+import AdminAudit from '../models/AdminAudit';
 import emailService from '../services/email.service';
 import { asString, escapeRegex, clampInt } from '../utils/sanitize';
 import { generateLabelForShipment } from './shipment.controller';
@@ -319,6 +320,28 @@ export const refundCancelledShipment = async (req: Request, res: Response, next:
       logger.error(`Refund failed for shipment ${id}:`, error?.message || error);
       res.status(502).json({ success: false, message: `The payment provider did not refund: ${error?.message || 'unknown error'}. Nothing was changed.` });
     }
+  } catch (error) {
+    next(error);
+  }
+};
+
+// GET /api/admin/audit — what admins did and which attempts were refused, newest first.
+export const getAuditLog = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const page = clampInt(req.query.page, 1, 1, 100000);
+    const limit = clampInt(req.query.limit, 50, 1, 100);
+    const [rows, total] = await Promise.all([
+      AdminAudit.find().sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).lean(),
+      AdminAudit.countDocuments(),
+    ]);
+    const ids = [...new Set(rows.map((r: any) => r.adminId).filter((id: any) => /^[a-f\d]{24}$/i.test(String(id))))];
+    const admins = await User.find({ _id: { $in: ids } }).select('email firstName lastName').lean();
+    const byId = new Map(admins.map((u: any) => [String(u._id), u]));
+    const entries = rows.map((r: any) => {
+      const a: any = byId.get(String(r.adminId));
+      return { ...r, admin: a ? { email: a.email, name: `${a.firstName} ${a.lastName}` } : null };
+    });
+    res.json({ success: true, entries, pagination: { page, limit, total, pages: Math.ceil(total / limit) } });
   } catch (error) {
     next(error);
   }

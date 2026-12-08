@@ -84,6 +84,11 @@ export const login = async (req: Request, res: Response, next: NextFunction) => 
       return res.status(403).json({ success: false, message: 'Your account has been deactivated. Please contact support.' });
     }
 
+    // Once the admin site is live, admins sign in there (password plus authenticator code), never through this door.
+    if (user.role === 'admin' && process.env.ADMIN_LOGIN_ONLY_VIA_ADMIN_SITE === 'true') {
+      return res.status(401).json({ success: false, message: 'Invalid email or password.' });
+    }
+
     const token = generateToken(user._id.toString(), user.role);
 
     res.json({

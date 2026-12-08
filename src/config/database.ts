@@ -3,7 +3,8 @@ import logger from '../utils/logger';
 
 const connectDB = async (): Promise<void> => {
   try {
-    const mongoUri = process.env.MONGODB_URI || 'mongodb://pilotcourier:goag4S44Q2zFJhRJ@ac-fqcm2vp-shard-00-00.ndlrea4.mongodb.net:27017,ac-fqcm2vp-shard-00-01.ndlrea4.mongodb.net:27017,ac-fqcm2vp-shard-00-02.ndlrea4.mongodb.net:27017/?ssl=true&replicaSet=atlas-yrtuxq-shard-0&authSource=admin&appName=pilotcourier';
+    // The connection string comes only from the environment (checked at startup by assertRequiredEnv). It must never be written in source code.
+    const mongoUri = process.env.MONGODB_URI as string;
     
     const conn = await mongoose.connect(mongoUri, {
       serverSelectionTimeoutMS: 5000,

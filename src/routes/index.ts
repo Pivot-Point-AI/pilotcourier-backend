@@ -21,9 +21,12 @@ import { getPublicConfig } from '../controllers/config.controller';
 import { createStripeIntent, stripeWebhook, createPayPalOrder, capturePayPalOrder } from '../controllers/payment.controller';
 import {
   getAllShipments, getDashboardStats, updateShipmentStatus, overridePrice, getAllUsers, getNewsletterSubscribers,
-  getUnclaimedShipments, releaseGuestLabel, retryLabel, refundCancelledShipment,
+  getUnclaimedShipments, releaseGuestLabel, retryLabel, refundCancelledShipment, getAuditLog,
 } from '../controllers/admin.controller';
-import { authenticate, optionalAuth, requireAdmin } from '../middleware/auth.middleware';
+import {
+  adminLogin, adminVerifyCode, adminSetupStart, adminSetupConfirm, adminMe, adminChangePassword,
+} from '../controllers/admin-auth.controller';
+import { authenticate, optionalAuth, requireAdmin, auditAdmin, auditAdminActions } from '../middleware/auth.middleware';
 
 const router = Router();
 
@@ -47,6 +50,24 @@ const loginAccountLimiter = rateLimit({
   standardHeaders: true, legacyHeaders: false,
   message: tooMany('Too many failed sign-in attempts for this account. Please try again in 15 minutes or reset your password.'),
 });
+// The authenticator code is only six digits, so wrong guesses are limited hard, per IP and per sign-in attempt.
+const codeIpLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, max: 15, skipSuccessfulRequests: true,
+  standardHeaders: true, legacyHeaders: false,
+  message: tooMany('Too many wrong codes. Please try again in 15 minutes.'),
+});
+const codeAttemptLimiter = rateLimit({
+  windowMs: 5 * 60 * 1000, max: 5, skipSuccessfulRequests: true,
+  keyGenerator: (req: any) => `code:${String(req.body?.challengeToken ?? req.headers?.authorization ?? '').slice(-64)}`,
+  standardHeaders: true, legacyHeaders: false,
+  message: tooMany('Too many wrong codes. Sign in again in a few minutes.'),
+});
+const adminPasswordLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, max: 5, skipSuccessfulRequests: true,
+  keyGenerator: (req: any) => `pw:${req.user?.userId || req.ip}`,
+  standardHeaders: true, legacyHeaders: false,
+  message: tooMany('Too many attempts. Please try again in 15 minutes.'),
+});
 const registerLimiter = rateLimit({
   windowMs: 60 * 60 * 1000, max: 10,
   standardHeaders: true, legacyHeaders: false,
@@ -69,6 +90,14 @@ const resetAccountLimiter = rateLimit({
 // ── Auth ──────────────────────────────────────────────────────────────────────
 router.post('/auth/register', registerLimiter, register);
 router.post('/auth/login', loginIpLimiter, loginAccountLimiter, login);
+
+// ── Admin sign-in (admin.pilotcourier.com) ────────────────────────────────────
+router.post('/admin-auth/login', loginIpLimiter, loginAccountLimiter, adminLogin);
+router.post('/admin-auth/verify', codeIpLimiter, codeAttemptLimiter, adminVerifyCode);
+router.post('/admin-auth/2fa/start', codeIpLimiter, adminSetupStart);
+router.post('/admin-auth/2fa/confirm', codeIpLimiter, codeAttemptLimiter, adminSetupConfirm);
+router.get('/admin-auth/me', authenticate, requireAdmin, adminMe);
+router.post('/admin-auth/password', authenticate, requireAdmin, adminPasswordLimiter, adminChangePassword);
 router.post('/auth/forgot-password', resetIpLimiter, resetAccountLimiter, forgotPassword);
 router.post('/auth/reset-password', resetIpLimiter, resetPassword);
 router.get('/auth/me', authenticate, getMe);
@@ -122,7 +151,7 @@ router.post('/shipments/guest/book', guestBookLimiter, bookGuestShipment);
 router.post('/shipments/:id/confirm-payment', optionalAuth, paymentAttemptLimiter, confirmPayment);
 router.post('/shipments/:id/claim', authenticate, claimLimiter, claimShipment);
 router.get('/shipments/track/:trackingNumber', trackShipment);
-router.post('/shipments/:id/cancel', authenticate, cancelShipment);
+router.post('/shipments/:id/cancel', authenticate, auditAdminActions, cancelShipment);
 router.get('/shipments/my', authenticate, getMyShipments);
 router.get('/shipments/:id/invoice', authenticate, downloadInvoice);
 router.get('/shipments/:id/label', authenticate, downloadLabel);
@@ -135,6 +164,9 @@ router.post('/payments/paypal/order', authenticate, createPayPalOrder);
 router.post('/payments/paypal/capture', authenticate, capturePayPalOrder);
 
 // ── Admin ─────────────────────────────────────────────────────────────────────
+// Every change an admin makes, and every refused attempt, is recorded (see AdminAudit).
+router.use('/admin', auditAdmin);
+router.get('/admin/audit', authenticate, requireAdmin, getAuditLog);
 router.get('/admin/dashboard', authenticate, requireAdmin, getDashboardStats);
 router.get('/admin/shipments', authenticate, requireAdmin, getAllShipments);
 router.get('/admin/shipments/unclaimed', authenticate, requireAdmin, getUnclaimedShipments);

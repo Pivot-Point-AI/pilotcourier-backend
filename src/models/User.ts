@@ -44,6 +44,9 @@ export interface IUser extends Document {
   role: 'customer' | 'admin';
   isActive: boolean;
   emailVerified: boolean;
+  totpEnabled?: boolean;
+  totpSecret?: string;
+  lastTotpStep?: number;
   company?: string;
   address?: {
     street: string;
@@ -138,6 +141,10 @@ const UserSchema = new Schema<IUser>(
     role: { type: String, enum: ['customer', 'admin'], default: 'customer' },
     isActive: { type: Boolean, default: true },
     emailVerified: { type: Boolean, default: false },
+    // Authenticator-app sign-in for admins. The secret is stored encrypted (see utils/totp.ts) and never selected by default.
+    totpEnabled: { type: Boolean, default: false },
+    totpSecret: { type: String, select: false },
+    lastTotpStep: { type: Number, select: false },
     company: { type: String },
     address: {
       street: { type: String },
