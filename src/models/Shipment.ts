@@ -164,6 +164,12 @@ export interface IShipment extends Document {
     refundAmount: number;
     processedAt?: Date;
     notes?: string;
+    // Cancelled after the booking day: staff ask the carrier first, then refund one of these two amounts.
+    needsReview?: boolean;
+    ifCarrierRefunds?: number;
+    ifCarrierKeeps?: number;
+    carrierCost?: number;
+    fee?: number;
   };
   statusHistory: Array<{
     status: ShipmentStatus;
@@ -329,6 +335,11 @@ const ShipmentSchema = new Schema<IShipment>(
       refundAmount: { type: Number },
       processedAt: { type: Date },
       notes: { type: String },
+      needsReview: { type: Boolean },
+      ifCarrierRefunds: { type: Number },
+      ifCarrierKeeps: { type: Number },
+      carrierCost: { type: Number },
+      fee: { type: Number },
     },
     statusHistory: [
       {

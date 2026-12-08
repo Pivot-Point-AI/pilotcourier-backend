@@ -21,7 +21,7 @@ import { getPublicConfig } from '../controllers/config.controller';
 import { createStripeIntent, stripeWebhook, createPayPalOrder, capturePayPalOrder } from '../controllers/payment.controller';
 import {
   getAllShipments, getDashboardStats, updateShipmentStatus, overridePrice, getAllUsers, getNewsletterSubscribers,
-  getUnclaimedShipments, releaseGuestLabel, retryLabel,
+  getUnclaimedShipments, releaseGuestLabel, retryLabel, refundCancelledShipment,
 } from '../controllers/admin.controller';
 import { authenticate, optionalAuth, requireAdmin } from '../middleware/auth.middleware';
 
@@ -140,6 +140,7 @@ router.get('/admin/shipments', authenticate, requireAdmin, getAllShipments);
 router.get('/admin/shipments/unclaimed', authenticate, requireAdmin, getUnclaimedShipments);
 router.post('/admin/shipments/:id/release-label', authenticate, requireAdmin, releaseGuestLabel);
 router.post('/admin/shipments/:id/retry-label', authenticate, requireAdmin, retryLabel);
+router.post('/admin/shipments/:id/refund', authenticate, requireAdmin, refundCancelledShipment);
 router.patch('/admin/shipments/:id/status', authenticate, requireAdmin, updateShipmentStatus);
 router.patch('/admin/shipments/:id/price', authenticate, requireAdmin, overridePrice);
 router.get('/admin/users', authenticate, requireAdmin, getAllUsers);

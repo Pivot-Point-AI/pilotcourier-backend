@@ -7,7 +7,7 @@ import netparcelService, { CUSTOMS_EXPORT_REASONS, CUSTOMS_TAX_TYPES, DEFAULT_EX
 import emailService from '../services/email.service';
 import { normalizeHsCode } from '../utils/hs-code';
 import logger from '../utils/logger';
-import { tagRates, normalizeDeliveryDate } from '../utils/rate-display';
+import { tagRates, normalizeDeliveryDate, isSundayDate } from '../utils/rate-display';
 import { shippingCharge, isDomesticShipment } from '../utils/pricing';
 import { ownedShipment, payableShipment, assertDocumentAccess, requestError } from '../utils/shipment-access';
 import {
@@ -17,7 +17,7 @@ import {
 import { stripe, checkStripeIntent, settlePayment } from '../services/payment.service';
 import { closePaymentIntent } from '../services/refund.service';
 import { isPostalFormatValid } from '../utils/postal';
-import { CANCELLATION_DISPATCH_FEE } from '../utils/company';
+import { decideCancellation, torontoInstant } from '../utils/cancellation-policy';
 import { asString, escapeRegex, clampInt } from '../utils/sanitize';
 
 // Books the shipment with netParcel and attaches the returned label/tracking
@@ -578,7 +578,14 @@ export const getRates = async (req: Request, res: Response, next: NextFunction) 
       return ok;
     });
     const normalized = aboveCost.map((r: any) => {
-      const transitDays = calcTransitDays(r.transit_days, r.min_delivery_date, r.max_delivery_date, baseDate);
+      let transitDays = calcTransitDays(r.transit_days, r.min_delivery_date, r.max_delivery_date, baseDate);
+      const transitDaysUnit = transitDays !== null && parseInt(String(r.transit_days), 10) > 0 ? 'business' : 'calendar';
+      let estimatedDelivery = resolveDeliveryDate(r.max_delivery_date || r.min_delivery_date || '', r.transit_days, baseDate);
+      // Business days only: a Sunday date is never shown, and neither is a day count worked out from that date.
+      if (isSundayDate(estimatedDelivery)) {
+        estimatedDelivery = '';
+        if (transitDaysUnit === 'calendar') transitDays = null;
+      }
       return {
         carrierId: r.service_code,
         carrierName: r.service_name.split(' ')[0],
@@ -589,8 +596,8 @@ export const getRates = async (req: Request, res: Response, next: NextFunction) 
         currency: String(r.currency).trim().toUpperCase(),
         transitDays,
         // NetParcel's own transit_days are business days; a count worked out from calendar dates is calendar days.
-        transitDaysUnit: transitDays !== null && parseInt(String(r.transit_days), 10) > 0 ? 'business' : 'calendar',
-        estimatedDelivery: resolveDeliveryDate(r.max_delivery_date || r.min_delivery_date || '', r.transit_days, baseDate),
+        transitDaysUnit,
+        estimatedDelivery,
         mode: r.mode, // 1=Express, 2=Ground
         dropOffOnly: isDropOffOnlyService(r.service_name),
       };
@@ -1027,9 +1034,13 @@ export const cancelShipment = async (req: Request, res: Response, next: NextFunc
       shipment = await ownedShipment(req, req.params.id);
     }
 
-    const cancellableStatuses = ['pending_payment', 'paid', 'label_generated', 'pickup_scheduled'];
+    const cancellableStatuses = ['pending_payment', 'paid', 'label_pending', 'label_generated', 'pickup_scheduled'];
     if (!cancellableStatuses.includes(shipment.status)) {
-      return res.status(400).json({ success: false, message: `Cannot cancel a shipment with status: ${shipment.status}.` });
+      return res.status(400).json({ success: false, message: `Cannot cancel a shipment with status: ${shipment.status}. Once a parcel has been picked up, a person reviews the request: please contact support.` });
+    }
+    // The carrier may or may not have the order when it gave no answer: only staff can sort that out.
+    if (shipment.status === 'label_pending' && shipment.labelFailure === 'uncertain' && (req as any).user?.role !== 'admin') {
+      return res.status(409).json({ success: false, message: 'We are still confirming this booking with the carrier. Please contact support and we will cancel it for you.' });
     }
 
     // An unpaid card payment must never be able to succeed after the booking is cancelled.
@@ -1038,6 +1049,16 @@ export const cancelShipment = async (req: Request, res: Response, next: NextFunc
       if (outcome === 'succeeded' || outcome === 'processing') {
         return res.status(409).json({ success: false, message: 'A payment for this shipment is being processed. Please try again in a minute.' });
       }
+    }
+
+    // What the carrier charged for this order, read before cancelling (used only to work out our own part of a refund).
+    let carrierCost: number | null = null;
+    if (shipment.netparcelOrderId && shipment.payment.status === 'completed') {
+      try {
+        const order: any = await netparcelService.getOrder(shipment.netparcelOrderId, shipment.trackingNumber);
+        const cost = parseNpPrice(order?.total_price);
+        if (Number.isFinite(cost) && cost > 0) carrierCost = cost;
+      } catch (err) { logger.warn(`Could not read the carrier cost for shipment ${shipment._id}:`, err); }
     }
 
     // The carrier must confirm CANCELLED; netParcel can answer 200 with errors and the unchanged status.
@@ -1059,21 +1080,15 @@ export const cancelShipment = async (req: Request, res: Response, next: NextFunc
     }
 
     const now = new Date();
-    const hoursSinceCreation = (now.getTime() - shipment.createdAt.getTime()) / (1000 * 60 * 60);
-
-    let refundAmount = 0;
-    let refundNote = '';
-
-    if (hoursSinceCreation <= 24 && shipment.status !== 'pickup_scheduled') {
-      refundAmount = shipment.payment.amount || 0;
-      refundNote = 'Full refund — cancelled within 24 hours.';
-    } else if (shipment.status === 'pickup_scheduled') {
-      refundAmount = Math.max(0, (shipment.payment.amount || 0) - CANCELLATION_DISPATCH_FEE);
-      refundNote = `$${CANCELLATION_DISPATCH_FEE.toFixed(2)} deducted for driver dispatch.`;
-    } else {
-      refundNote = 'Refund requires written review (after 24h).';
-      refundAmount = 0;
-    }
+    const decision = decideCancellation({
+      now, createdAt: shipment.createdAt, status: shipment.status,
+      paid: shipment.payment.status === 'completed' ? (shipment.payment.amount || 0) : 0,
+      carrierCost,
+      pickupStart: shipment.pickupDetails?.method === 'schedule_pickup'
+        ? torontoInstant(shipment.pickupDetails.pickupDate, shipment.pickupDetails.readyHour, shipment.pickupDetails.readyMin) : null,
+    });
+    const refundAmount = decision.refundAmount;
+    const refundNote = decision.note;
 
     shipment.status = 'cancelled';
     shipment.cancellation = {
@@ -1081,6 +1096,11 @@ export const cancelShipment = async (req: Request, res: Response, next: NextFunc
       reason: reason || 'Customer requested cancellation',
       refundAmount,
       notes: refundNote,
+      needsReview: decision.needsReview,
+      ...(decision.ifCarrierRefunds !== null ? { ifCarrierRefunds: decision.ifCarrierRefunds } : {}),
+      ...(decision.ifCarrierKeeps !== null ? { ifCarrierKeeps: decision.ifCarrierKeeps } : {}),
+      ...(carrierCost !== null ? { carrierCost } : {}),
+      fee: decision.fee,
     };
 
     await shipment.save();
@@ -1088,11 +1108,11 @@ export const cancelShipment = async (req: Request, res: Response, next: NextFunc
     let contactEmail = shipment.guestEmail || '';
     if (shipment.userId) contactEmail = (await User.findById(shipment.userId).select('email'))?.email || contactEmail;
     if (contactEmail) {
-      try { await emailService.sendCancellationConfirmation(contactEmail, shipment, refundAmount, shipment.payment.currency); }
+      try { await emailService.sendCancellationConfirmation(contactEmail, shipment, refundAmount, shipment.payment.currency, decision.needsReview); }
       catch (error) { logger.warn('Cancellation email failed', error); }
     }
 
-    res.json({ success: true, message: 'Shipment cancelled.', refundAmount, refundNote });
+    res.json({ success: true, message: 'Shipment cancelled.', refundAmount, refundNote, refundNeedsReview: decision.needsReview });
   } catch (error) {
     next(error);
   }

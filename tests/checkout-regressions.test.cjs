@@ -80,10 +80,11 @@ stub(payment.stripe.paymentIntents,'retrieve',async()=>({id:'pi_test',status:'ca
  let r=await invoke(controller.cancelShipment);assert.equal(r.status,502);assert.deepEqual(r.data.carrierErrors,['Shipment already picked up.']);assert.equal(s.status,'label_generated');
  stub(carrier,'cancelShipment',async()=>{throw Error('timeout')});r=await invoke(controller.cancelShipment);assert.equal(r.status,502);assert.equal(s.status,'label_generated');
 });
-test('pickup-scheduled shipment is cancellable once the carrier confirms, with the $25 dispatch deduction',async()=>{
-stub(payment.stripe.paymentIntents,'retrieve',async()=>({id:'pi_test',status:'canceled'}));stub(require('../dist/models/User').default,'findById',()=>({select:async()=>({email:'owner@example.com'})}));stub(require('../dist/services/email.service').default,'sendCancellationConfirmation',async()=>{}); const s=document();s.status='pickup_scheduled';s.netparcelOrderId=42;s.createdAt=new Date();stub(s,'save',async()=>s);stub(Shipment,'findById',async()=>s);
+test('pickup-scheduled shipment is cancellable once the carrier confirms; same day with no pickup time close by is a full refund',async()=>{
+ stub(carrier,'getOrder',async()=>({total_price:400}));
+stub(payment.stripe.paymentIntents,'retrieve',async()=>({id:'pi_test',status:'canceled'}));stub(require('../dist/models/User').default,'findById',()=>({select:async()=>({email:'owner@example.com'})}));stub(require('../dist/services/email.service').default,'sendCancellationConfirmation',async()=>{}); const s=document();s.status='pickup_scheduled';s.payment.status='completed';s.netparcelOrderId=42;s.createdAt=new Date();stub(s,'save',async()=>s);stub(Shipment,'findById',async()=>s);
  stub(carrier,'cancelShipment',async()=>({shipment:{status:'CANCELLED',order_id:42}}));
- const r=await invoke(controller.cancelShipment);assert.equal(r.status,200);assert.equal(s.status,'cancelled');assert.equal(r.data.refundAmount,575);
+ const r=await invoke(controller.cancelShipment);assert.equal(r.status,200);assert.equal(s.status,'cancelled');assert.equal(r.data.refundAmount,600);assert.equal(r.data.refundNeedsReview,false);
  assert.match(fs.readFileSync('../frontend/src/app/account/shipments/page.tsx','utf8'),/cancellable = [^\n]*'pickup_scheduled'/);
 });
 test('international customs invoice uses the documented netParcel field names',async()=>{
@@ -179,7 +180,7 @@ test('contact form emails support with escaped content and reply-to, and reports
  let mail;stub(emails.transporter,'sendMail',async m=>{mail=m});
  const body={name:'Ann <b>',email:'ann@example.com',subject:'Hi\r\nBcc: x@evil.test',message:'<script>x</script>'};
  let r=await invoke(contact.submitContact,{body});assert.equal(r.status,200);
- assert.equal(mail.to,process.env.CONTACT_EMAIL||'support@pilotcourier.com');assert.deepEqual(mail.replyTo,{name:'Ann <b>',address:'ann@example.com'});
+ assert.equal(mail.to,'support@pilotcourier.com');assert.deepEqual(mail.replyTo,{name:'Ann <b>',address:'ann@example.com'});
  assert.equal(mail.subject,'Contact form: Hi Bcc: x@evil.test');assert.doesNotMatch(mail.html,/<script>|<b>/);assert.match(mail.html,/&lt;script&gt;x&lt;\/script&gt;/);
  for(const bad of [{...body,email:'nope'},{...body,message:''},{...body,name:'  '},{...body,subject:undefined}])assert.equal((await invoke(contact.submitContact,{body:bad})).status,400);
  mail=undefined;assert.equal((await invoke(contact.submitContact,{body:{...body,website:'http://spam.example'}})).status,200);assert.equal(mail,undefined);

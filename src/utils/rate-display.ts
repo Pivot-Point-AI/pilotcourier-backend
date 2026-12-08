@@ -23,6 +23,13 @@ export function tagRates<T extends DisplayRate>(rates: T[]) {
   });
 }
 
+/** True when a YYYY-MM-DD day is a Sunday. Pilot Courier never shows a Sunday delivery date (business days only). */
+export function isSundayDate(day: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return false;
+  const t = Date.parse(`${day}T12:00:00Z`);
+  return !Number.isNaN(t) && new Date(t).getUTCDay() === 0;
+}
+
 // A carrier delivery day is a calendar date, not an instant to convert to UTC.
 export function normalizeDeliveryDate(value: string): string {
   if (!value) return '';

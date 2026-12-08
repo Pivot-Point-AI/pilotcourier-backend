@@ -124,7 +124,7 @@ class EmailService {
       <a href="${process.env.FRONTEND_URL}/track?number=${encodeURIComponent(String(shipment.trackingNumber || ""))}" class="btn">Track Your Shipment</a>
       
       <div class="divider"></div>
-      <p class="text"><strong>Cancellation Policy:</strong> Full refund if cancelled same day and documents unused. After 24 hours or pickup, written request required. $${CANCELLATION_DISPATCH_FEE.toFixed(2)} fee if cancelled on driver arrival.</p>
+      <p class="text"><strong>Cancellation Policy:</strong> Full refund if you cancel on the day you booked, before pickup. After that day we first check with the carrier: if the carrier returns its cost you get everything back, and if it keeps its cost you get back our own service charge. A $${CANCELLATION_DISPATCH_FEE.toFixed(2)} fee applies only to a pickup cancelled less than 1 hour before the pickup time or after the driver is on the way. After the parcel is picked up, a person reviews the request.</p>
     `;
 
     const attachments: NonNullable<EmailOptions['attachments']> = shipment.labelBase64
@@ -169,7 +169,7 @@ class EmailService {
       <a href="${escapeHtml(claimUrl)}" class="btn">Create your account &amp; get your label</a>
       <p class="text" style="font-size:12px;color:#6b7280">This link works for 30 days and only reopens the sign-up page for this shipment. If you already have an account, you can sign in on the same page.</p>
       <div class="divider"></div>
-      <p class="text"><strong>Cancellation Policy:</strong> Full refund if cancelled same day and documents unused. After 24 hours or pickup, written request required. $${CANCELLATION_DISPATCH_FEE.toFixed(2)} fee if cancelled on driver arrival.</p>
+      <p class="text"><strong>Cancellation Policy:</strong> Full refund if you cancel on the day you booked, before pickup. After that day we first check with the carrier: if the carrier returns its cost you get everything back, and if it keeps its cost you get back our own service charge. A $${CANCELLATION_DISPATCH_FEE.toFixed(2)} fee applies only to a pickup cancelled less than 1 hour before the pickup time or after the driver is on the way. After the parcel is picked up, a person reviews the request.</p>
     `;
     await this.send({
       to: email,
@@ -228,7 +228,7 @@ class EmailService {
     });
   }
 
-  async sendCancellationConfirmation(email: string, shipment: any, refundAmount: number, currency = 'CAD'): Promise<void> {
+  async sendCancellationConfirmation(email: string, shipment: any, refundAmount: number, currency = 'CAD', needsReview = false): Promise<void> {
     const content = `
       <div class="greeting">Shipment Cancellation Confirmed</div>
       <p class="text">Your shipment <strong>${escapeHtml(String(shipment.shipmentNumber))}</strong> has been successfully cancelled.</p>
@@ -240,7 +240,7 @@ class EmailService {
         </div>
         <div class="card-row">
           <span class="card-label">Refund Amount</span>
-          <span class="card-value">${refundAmount > 0 ? `$${refundAmount.toFixed(2)} ${escapeHtml(currency)}` : 'None'}</span>
+          <span class="card-value">${refundAmount > 0 ? `$${refundAmount.toFixed(2)} ${escapeHtml(currency)}` : needsReview ? 'Being reviewed' : 'None'}</span>
         </div>
         ${refundAmount > 0 ? `<div class="card-row">
           <span class="card-label">Refund Timeline</span>
@@ -252,6 +252,7 @@ class EmailService {
         </div>` : ''}
       </div>
 
+      ${needsReview ? '<p class="text">Because this shipment was cancelled after the day it was booked, we are checking with the carrier first. We will email you the refund amount once we know it.</p>' : ''}
       <p class="text">If you have questions, please contact us at <a href="mailto:${COMPANY_EMAIL}">${COMPANY_EMAIL}</a>.</p>
     `;
 
@@ -259,6 +260,20 @@ class EmailService {
       to: email,
       subject: `Shipment Cancelled — ${shipment.shipmentNumber} | Pilot Courier`,
       html: this.getBaseTemplate(content, 'Cancellation Confirmation'),
+    });
+  }
+
+  /** Sent when staff have paid a refund back to the customer's original payment method. */
+  async sendRefundProcessed(email: string, shipment: any, amount: number, currency = 'CAD'): Promise<void> {
+    const content = `
+      <div class="greeting">Your refund is on its way</div>
+      <p class="text">We have refunded <strong>$${amount.toFixed(2)} ${escapeHtml(currency)}</strong> for shipment <strong>${escapeHtml(String(shipment.shipmentNumber))}</strong> to the payment method you used.</p>
+      <p class="text">Your bank can take 3–5 business days to show it. If you have questions, please contact us at <a href="mailto:${COMPANY_EMAIL}">${COMPANY_EMAIL}</a>.</p>
+    `;
+    await this.send({
+      to: email,
+      subject: `Refund processed — ${shipment.shipmentNumber} | Pilot Courier`,
+      html: this.getBaseTemplate(content, 'Refund processed'),
     });
   }
 
@@ -348,7 +363,7 @@ class EmailService {
       <p class="text">Reply to this email to answer ${escapeHtml(msg.name)} directly.</p>
     `;
     await this.send({
-      to: process.env.CONTACT_EMAIL || COMPANY_EMAIL,
+      to: COMPANY_EMAIL, // support@pilotcourier.com is final: every contact-form message goes there
       replyTo: { name: msg.name, address: msg.email },
       subject: `Contact form: ${msg.subject}`,
       html: this.getBaseTemplate(content, 'New contact message'),

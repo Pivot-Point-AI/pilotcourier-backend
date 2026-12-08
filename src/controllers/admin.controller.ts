@@ -6,6 +6,7 @@ import emailService from '../services/email.service';
 import { asString, escapeRegex, clampInt } from '../utils/sanitize';
 import { generateLabelForShipment } from './shipment.controller';
 import logger from '../utils/logger';
+import { refundShipmentPayment } from '../services/refund.service';
 
 const SHIPMENT_STATUSES = ['quote', 'pending_payment', 'paid', 'label_pending', 'label_generated', 'pickup_scheduled',
   'in_transit', 'out_for_delivery', 'delivered', 'cancelled', 'refund_requested', 'refunded'];
@@ -260,6 +261,64 @@ export const retryLabel = async (req: Request, res: Response, next: NextFunction
     }
     res.status(ok ? 200 : 502).json({ success: ok, status: claimed.status, trackingNumber: claimed.trackingNumber,
       ...(ok ? {} : { message: claimed.labelFailureMessage || 'The carrier could not create the label.', labelFailure: claimed.labelFailure }) });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// POST /api/admin/shipments/:id/refund   { amount?: number }
+// A person refunds a cancelled shipment to the customer's original payment method. The amount defaults to the one the
+// cancellation rule worked out; for a cancellation after the booking day staff enter it once the carrier has answered.
+export const refundCancelledShipment = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { id } = req.params;
+    if (!/^[a-f\d]{24}$/i.test(id)) return res.status(400).json({ success: false, message: 'Invalid shipment ID.' });
+    const found = await Shipment.findById(id);
+    if (!found || found.status !== 'cancelled') {
+      return res.status(409).json({ success: false, message: 'Only a cancelled shipment can be refunded.' });
+    }
+    if (found.payment.status !== 'completed' || found.payment.refundId) {
+      return res.status(409).json({ success: false, message: found.payment.refundId ? 'This shipment has already been refunded.' : 'This shipment was never paid.' });
+    }
+    const requested = req.body?.amount === undefined ? found.cancellation?.refundAmount : Number(req.body.amount);
+    if (!(typeof requested === 'number' && Number.isFinite(requested) && requested > 0)) {
+      return res.status(400).json({ success: false, message: 'Enter the amount to refund.' });
+    }
+    const amount = Math.round(requested * 100) / 100;
+    if (amount > found.payment.amount + 0.001) {
+      return res.status(400).json({ success: false, message: `The refund cannot be more than the customer paid ($${found.payment.amount.toFixed(2)}).` });
+    }
+
+    // One caller wins, so a double click or a second admin cannot refund twice.
+    const claimed = await Shipment.findOneAndUpdate(
+      { _id: id, status: 'cancelled', 'payment.status': 'completed', 'payment.refundId': { $exists: false } },
+      { $set: { 'payment.refundId': 'in-progress' } }, { new: true });
+    if (!claimed) return res.status(409).json({ success: false, message: 'Another refund is already running for this shipment.' });
+
+    try {
+      const result = await refundShipmentPayment(claimed, amount, `Refund for cancelled shipment ${claimed.shipmentNumber}`);
+      if (claimed.cancellation) {
+        claimed.cancellation.refundAmount = amount;
+        claimed.cancellation.processedAt = new Date();
+        claimed.cancellation.needsReview = false;
+      }
+      claimed.statusHistory.push({ status: claimed.status, timestamp: new Date(),
+        note: `Refund of ${amount.toFixed(2)} ${claimed.payment.currency} paid by staff (${(req as any).user?.userId})` });
+      await claimed.save();
+
+      let contactEmail = claimed.guestEmail || '';
+      if (claimed.userId) contactEmail = (await User.findById(claimed.userId).select('email'))?.email || contactEmail;
+      if (contactEmail) {
+        try { await emailService.sendRefundProcessed(contactEmail, claimed, amount, claimed.payment.currency); }
+        catch (error) { logger.warn('Refund email failed', error); }
+      }
+      res.json({ success: true, message: `Refunded ${amount.toFixed(2)} ${claimed.payment.currency}.`, refundId: result.id, amount });
+    } catch (error: any) {
+      // The provider said no (or did not answer): free the shipment so staff can try again.
+      await Shipment.updateOne({ _id: id, 'payment.refundId': 'in-progress' }, { $unset: { 'payment.refundId': '' } });
+      logger.error(`Refund failed for shipment ${id}:`, error?.message || error);
+      res.status(502).json({ success: false, message: `The payment provider did not refund: ${error?.message || 'unknown error'}. Nothing was changed.` });
+    }
   } catch (error) {
     next(error);
   }

@@ -251,3 +251,102 @@ test('going back from payment and booking again retires the earlier unpaid booki
   assert.equal(await controller.supersedeUnpaidShipment('bad', ownerId, id), false);
   assert.equal(await controller.supersedeUnpaidShipment(id, ownerId, id), false, 'never itself');
 });
+
+// ── Client's cancellation rule, 8 Dec 2026 ───────────────────────────────────
+const policy = require('../dist/utils/cancellation-policy');
+const at = (date, hour, min = 0) => policy.torontoInstant(date, String(hour), String(min));
+
+test('Toronto wall-clock times convert correctly in winter and summer', () => {
+  assert.equal(at('2026-12-08', 9).toISOString(), '2026-12-08T14:00:00.000Z');
+  assert.equal(at('2026-07-08', 9).toISOString(), '2026-07-08T13:00:00.000Z');
+  assert.equal(policy.torontoInstant('not a date', '9', '0'), null);
+  assert.equal(policy.torontoInstant('2026-12-08', '25', '0'), null);
+  assert.equal(policy.torontoDay(new Date('2026-12-09T02:00:00Z')), '2026-12-08', '9 pm in Toronto is still the 8th');
+});
+
+test('cancel on the booking day before pickup: full refund', () => {
+  const d = policy.decideCancellation({now: at('2026-12-08', 15), createdAt: at('2026-12-08', 9), status: 'label_generated', paid: 60, carrierCost: 48, pickupStart: null});
+  assert.equal(d.refundAmount, 60); assert.equal(d.needsReview, false); assert.equal(d.fee, 0);
+});
+
+test('booking day with a pickup: no fee when there is more than an hour, $25 fee inside the last hour or once it has started', () => {
+  const base = {createdAt: at('2026-12-08', 9), status: 'pickup_scheduled', paid: 60, carrierCost: 48};
+  const pickupStart = at('2026-12-08', 16);
+  assert.equal(policy.decideCancellation({...base, now: at('2026-12-08', 14, 59), pickupStart}).refundAmount, 60);
+  assert.equal(policy.decideCancellation({...base, now: at('2026-12-08', 15, 1), pickupStart}).refundAmount, 35);
+  assert.equal(policy.decideCancellation({...base, now: at('2026-12-08', 16, 30), pickupStart}).refundAmount, 35, 'driver already on the way');
+  assert.equal(policy.decideCancellation({...base, paid: 20, now: at('2026-12-08', 15, 30), pickupStart}).refundAmount, 0, 'the fee never exceeds what was paid');
+});
+
+test('after the booking day: nothing automatic, both possible amounts are worked out for staff', () => {
+  const d = policy.decideCancellation({now: at('2026-12-10', 10), createdAt: at('2026-12-08', 9), status: 'label_generated', paid: 120, carrierCost: 100, pickupStart: null});
+  assert.equal(d.needsReview, true); assert.equal(d.refundAmount, 0);
+  assert.equal(d.ifCarrierRefunds, 120); assert.equal(d.ifCarrierKeeps, 20);
+  const unknown = policy.decideCancellation({now: at('2026-12-10', 10), createdAt: at('2026-12-08', 9), status: 'paid', paid: 120, carrierCost: null, pickupStart: null});
+  assert.equal(unknown.ifCarrierKeeps, null);
+  const withFee = policy.decideCancellation({now: at('2026-12-10', 9, 30), createdAt: at('2026-12-08', 9), status: 'pickup_scheduled', paid: 120, carrierCost: 100, pickupStart: at('2026-12-10', 10)});
+  assert.equal(withFee.ifCarrierRefunds, 95); assert.equal(withFee.ifCarrierKeeps, 0);
+});
+
+test('nothing paid means nothing to refund', () => {
+  const d = policy.decideCancellation({now: new Date(), createdAt: new Date(), status: 'pending_payment', paid: 0, carrierCost: null, pickupStart: null});
+  assert.equal(d.refundAmount, 0); assert.equal(d.needsReview, false);
+});
+
+test('admin refund: only a cancelled, paid shipment, once, never more than was paid', async () => {
+  const cancelled = (extra = {}) => new Shipment({_id: id, userId: ownerId, shipmentNumber: 'PC-1', status: 'cancelled', shipper: {}, recipient: {}, parcels: [],
+    payment: {amount: 60, currency: 'CAD', status: 'completed', method: 'stripe', stripeIntentId: 'pi_x', ...extra}, cancellation: {requestedAt: new Date(), reason: 'x', refundAmount: 0, needsReview: true}});
+  stub(Shipment, 'findById', async () => new Shipment({_id: id, status: 'label_generated', shipper: {}, recipient: {}, parcels: [], payment: {amount: 60, currency: 'CAD', status: 'completed'}}));
+  assert.equal((await invoke(admin.refundCancelledShipment, {user: {role: 'admin'}, body: {amount: 10}})).status, 409, 'not cancelled');
+  stub(Shipment, 'findById', async () => cancelled({refundId: 're_old'}));
+  assert.equal((await invoke(admin.refundCancelledShipment, {user: {role: 'admin'}, body: {amount: 10}})).status, 409, 'already refunded');
+  stub(Shipment, 'findById', async () => cancelled());
+  assert.equal((await invoke(admin.refundCancelledShipment, {user: {role: 'admin'}, body: {}})).status, 400, 'no amount entered');
+  assert.equal((await invoke(admin.refundCancelledShipment, {user: {role: 'admin'}, body: {amount: 61}})).status, 400, 'more than paid');
+  assert.equal((await invoke(admin.refundCancelledShipment, {user: {role: 'admin'}, body: {amount: -5}})).status, 400);
+
+  let created, claimedFilter;
+  stub(payment.stripe.refunds, 'create', async (params, opts) => { created = {params, opts}; return {id: 're_1', amount: params.amount}; });
+  stub(Shipment, 'findOneAndUpdate', async (filter) => { claimedFilter = filter; const s = cancelled(); stub(s, 'save', async () => s); return s; });
+  stub(require('../dist/models/User').default, 'findById', () => ({select: async () => ({email: 'owner@example.com'})}));
+  let mailed;
+  stub(emailService, 'sendRefundProcessed', async (to, s, amount) => { mailed = [to, amount]; });
+  const r = await invoke(admin.refundCancelledShipment, {user: {role: 'admin'}, body: {amount: 20}});
+  assert.equal(r.status, 200); assert.equal(r.data.amount, 20);
+  assert.equal(created.params.amount, 2000); assert.equal(created.params.payment_intent, 'pi_x');
+  assert.deepEqual(claimedFilter['payment.refundId'], {$exists: false}, 'claimed so a second click cannot refund again');
+  assert.deepEqual(mailed, ['owner@example.com', 20]);
+});
+
+test('admin refund: when the provider refuses, the claim is released and nothing is recorded', async () => {
+  const s = new Shipment({_id: id, userId: ownerId, shipmentNumber: 'PC-1', status: 'cancelled', shipper: {}, recipient: {}, parcels: [],
+    payment: {amount: 60, currency: 'CAD', status: 'completed', method: 'stripe', stripeIntentId: 'pi_x'}});
+  stub(Shipment, 'findById', async () => s);
+  stub(Shipment, 'findOneAndUpdate', async () => s);
+  let released;
+  stub(Shipment, 'updateOne', async (filter, update) => { released = update; return {}; });
+  stub(payment.stripe.refunds, 'create', async () => { throw new Error('charge already refunded'); });
+  const r = await invoke(admin.refundCancelledShipment, {user: {role: 'admin'}, body: {amount: 20}});
+  assert.equal(r.status, 502);
+  assert.match(r.data.message, /charge already refunded/);
+  assert.deepEqual(released, {$unset: {'payment.refundId': ''}});
+});
+
+test('a Sunday delivery date is recognised so it is never shown', () => {
+  const {isSundayDate} = require('../dist/utils/rate-display');
+  assert.equal(isSundayDate('2026-12-13'), true);
+  assert.equal(isSundayDate('2026-12-14'), false);
+  assert.equal(isSundayDate('2026-12-12'), false, 'Saturday delivery is a real service');
+  assert.equal(isSundayDate(''), false);
+});
+
+test('rates: a Sunday delivery date and the day count worked out from it are hidden', async () => {
+  const raw = {service_code: '1', service_name: 'Purolator Express', total_price: '50.00', currency: 'CAD', transit_days: '', max_delivery_date: '2026-12-13', min_delivery_date: '2026-12-13'};
+  stub(carrier, 'getRates', async () => [raw]);
+  const parcel = {weight: 5, weightUnit: 'lbs', length: 10, width: 8, height: 6, dimensionUnit: 'in', description: 'Test', quantity: 1};
+  const quote = {originPostal: 'M5V3A8', destinationPostal: 'V6B1A1', originCity: 'Toronto', destinationCity: 'Vancouver', packages: [parcel], shipperType: 'business', consigneeType: 'consumer'};
+  const r = await invoke(controller.getRates, {body: quote});
+  assert.equal(r.status, 200);
+  assert.equal(r.data.rates[0].estimatedDelivery, '');
+  assert.equal(r.data.rates[0].transitDays, null);
+});
