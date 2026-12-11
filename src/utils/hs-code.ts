@@ -18,3 +18,13 @@ export function normalizeHsCode(value: unknown): string | null {
   if (digits.length === 10) return `${digits.slice(0, 4)}.${digits.slice(4, 6)}.${digits.slice(6)}`;
   return null;
 }
+
+/**
+ * Shipping to the US with these carriers needs a product-level 10-digit HTS code on every customs line. With fewer
+ * digits (or a made-up code such as 9999.99) the carrier refuses the booking after the customer has paid.
+ */
+const TEN_DIGIT_CARRIERS = /ups|purolator|fedex|dhl|asendia/i;
+export const requiresTenDigitHts = (destinationCountry: unknown, carrierName: unknown): boolean =>
+  String(destinationCountry || '').toUpperCase() === 'US' && TEN_DIGIT_CARRIERS.test(String(carrierName || ''));
+
+export const hasTenDigits = (hsCode: unknown): boolean => String(hsCode ?? '').replace(/\D/g, '').length === 10;

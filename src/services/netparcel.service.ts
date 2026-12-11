@@ -337,6 +337,28 @@ class NetParcelService {
     };
   }
 
+  /**
+   * An international envelope (documents) has no customs form from the customer, but Canada Post still refuses a
+   * booking without one line of customs description (error 1151). One line "Documents" is sent for it.
+   */
+  buildDocumentCustomsInvoice(shipperCountry: string, weight: { total: number; unit: 'kg' | 'lbs' }, currency = 'CAD'): NpCustomsInvoice {
+    return {
+      reason_for_export: 'Other',
+      invoice_currency: currency,
+      bill_to: 'Consignee',
+      items: [{
+        description: 'Documents',
+        origin_country_code: shipperCountry || 'CA',
+        quantity: 1,
+        unit_price: 0,
+        weight: Math.max(0.01, Math.round((weight.total || 0) * 100) / 100),
+        weightUnit: weight.unit === 'lbs' ? 'lbs' : 'kgs',
+        cusma: false,
+        section232: false,
+      }],
+    };
+  }
+
   buildCustomsInvoice(invoice: {
     reasonForExport?: string;
     currency?: string;

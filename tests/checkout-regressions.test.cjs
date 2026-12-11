@@ -312,3 +312,41 @@ test('FedEx is drop-off only: flagged in quotes and never booked with a pickup',
  const r=await invoke(controller.bookShipment,{body:{...booking,selectedRate:fx,pickupDetails:{method:'schedule_pickup',location:'Reception',readyHour:'10',readyMin:'00',closeHour:'14',closeMin:'00'}}});
  assert.equal(r.status,201);assert.equal(payload.rate.pick_up.required,false);
 });
+
+test('an international envelope is booked with one "Documents" customs line (Canada Post refuses it without one)',async()=>{
+ let sent;stub(carrier,'createShipment',async p=>{sent=p;return{order_id:1,documents:[]}});
+ const s=document();s.shipmentType='international';s.packagingType='Envelope';s.customsInvoice=undefined;
+ await controller.generateLabelForShipment(s);
+ const inv=sent.ship.customs_invoice;
+ assert.ok(inv,'a customs invoice is sent');
+ assert.equal(inv.items.length,1);
+ assert.equal(inv.items[0].description,'Documents');
+ assert.equal(inv.items[0].origin_country_code,s.shipper.country);
+ assert.equal(inv.items[0].quantity,1);
+ assert.equal(inv.reason_for_export,'Other');
+ assert.equal(inv.items[0].harmonized_code,undefined);
+ // A domestic envelope, and an international parcel that has its own customs form, are not changed.
+ s.shipmentType='domestic';await controller.generateLabelForShipment(s);assert.equal(sent.ship.customs_invoice,undefined);
+ s.shipmentType='international';s.packagingType='My Packaging';s.customsInvoice=undefined;await controller.generateLabelForShipment(s);assert.equal(sent.ship.customs_invoice,undefined);
+});
+
+test('US shipments with UPS, Purolator, FedEx, DHL or Asendia need a 10-digit HTS code',()=>{
+ const {requiresTenDigitHts,hasTenDigits}=require('../dist/utils/hs-code');
+ for(const c of['UPS','Purolator','FedEx','DHL','Asendia'])assert.equal(requiresTenDigitHts('US',c),true,c);
+ assert.equal(requiresTenDigitHts('us','UPS'),true);
+ assert.equal(requiresTenDigitHts('US','Canada Post'),false);
+ assert.equal(requiresTenDigitHts('GB','UPS'),false);
+ assert.equal(requiresTenDigitHts('US',undefined),false);
+ assert.equal(hasTenDigits('6109.10.0004'),true);
+ assert.equal(hasTenDigits('6109100004'),true);
+ assert.equal(hasTenDigits('9999.99'),false);
+ assert.equal(hasTenDigits('6109.10'),false);
+});
+
+test('booking refuses a short HTS code for UPS to the US before the customer pays',async()=>{
+ const src=fs.readFileSync('src/controllers/shipment.controller.ts','utf8');
+ const at=src.indexOf('requiresTenDigitHts(recipient.country');
+ assert.ok(at>0,'the check exists');
+ assert.ok(at<src.indexOf('await Shipment.create({\n      shipmentNumber'),'and runs before the shipment is created');
+ assert.match(src.slice(at,at+700),/status|requestError\(400/);
+});

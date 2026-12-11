@@ -5,7 +5,7 @@ import SavedQuote from '../models/SavedQuote';
 import User from '../models/User';
 import netparcelService, { CUSTOMS_EXPORT_REASONS, CUSTOMS_TAX_TYPES, DEFAULT_EXPORT_REASON, envelopePackage } from '../services/netparcel.service';
 import emailService from '../services/email.service';
-import { normalizeHsCode } from '../utils/hs-code';
+import { normalizeHsCode, requiresTenDigitHts, hasTenDigits } from '../utils/hs-code';
 import logger from '../utils/logger';
 import { tagRates, normalizeDeliveryDate, isSundayDate } from '../utils/rate-display';
 import { shippingCharge, isDomesticShipment } from '../utils/pricing';
@@ -37,6 +37,11 @@ const collectExtraDocuments = (docs: any): { name: string; base64: string }[] =>
     typeof d.base64_encoded_string === 'string' && d.base64_encoded_string.length > 0 && d.base64_encoded_string.length < 8_000_000)
   .slice(0, 5)
   .map((d: any) => ({ name: d.document_name.slice(0, 80), base64: d.base64_encoded_string }));
+
+const parcelWeight = (shipment: IShipment): { total: number; unit: 'kg' | 'lbs' } => ({
+  total: shipment.parcels.reduce((sum, p) => sum + (Number(p.weight) || 0) * (Number(p.quantity) || 1), 0),
+  unit: shipment.parcels[0]?.weightUnit === 'lbs' ? 'lbs' : 'kg',
+});
 
 export const generateLabelForShipment = async (shipment: IShipment): Promise<boolean> => {
   try {
@@ -97,11 +102,12 @@ export const generateLabelForShipment = async (shipment: IShipment): Promise<boo
         packaging_information: netparcelService.buildPackagingInformation(shipment.parcels, shipment.packagingType),
         references: refs.slice(0, 3),
         generate_label: true,
-        customs_invoice: shipment.shipmentType === 'international' && shipment.customsInvoice
-          ? netparcelService.buildCustomsInvoice(shipment.customsInvoice, {
-            total: shipment.parcels.reduce((sum, p) => sum + (Number(p.weight) || 0) * (Number(p.quantity) || 1), 0),
-            unit: shipment.parcels[0]?.weightUnit === 'lbs' ? 'lbs' : 'kg',
-          })
+        customs_invoice: shipment.shipmentType === 'international'
+          ? (shipment.customsInvoice
+            ? netparcelService.buildCustomsInvoice(shipment.customsInvoice, parcelWeight(shipment))
+            : shipment.packagingType === 'Envelope'
+              ? netparcelService.buildDocumentCustomsInvoice(shipment.shipper.country, parcelWeight(shipment))
+              : undefined)
           : undefined,
       },
     };
@@ -742,6 +748,14 @@ const createBooking = (guest: boolean) => async (req: Request, res: Response, ne
     if (!authoritativeRate || Number(selectedRate.totalCharge) !== authoritativeRate.totalCharge) {
       return res.status(409).json({ success: false, code: authoritativeRate ? 'RATE_CHANGED' : 'RATE_UNAVAILABLE',
         message: 'Rates have changed. Please review and select a current rate.', rates: quoteResult.rates });
+    }
+
+    // US customs: some carriers refuse the booking, after payment, unless every product has a 10-digit HTS code.
+    if (shipmentType === 'international' && customsInvoice && requiresTenDigitHts(recipient.country, authoritativeRate.carrierName)) {
+      const bad = customsInvoice.products.findIndex((p: any) => !hasTenDigits(p.hsCode));
+      if (bad >= 0) {
+        throw requestError(400, `${authoritativeRate.carrierName} to the United States needs a 10-digit HTS code for every product (for example 6109.10.0004). Product ${bad + 1} has "${String(customsInvoice.products[bad].hsCode).slice(0, 20)}". Look the code up on hts.usitc.gov and enter all 10 digits.`);
+      }
     }
 
     const shipmentNumber = generateShipmentNumber();
