@@ -673,6 +673,7 @@ const createBooking = (guest: boolean) => async (req: Request, res: Response, ne
     }
 
     if (!guest && !userId) throw requestError(401, 'Authentication required.');
+    if (req.body.acceptWeightAdjustment !== true) throw requestError(400, 'Please agree to carrier weight adjustments before proceeding to payment.');
     if (!shipper || !recipient || !Array.isArray(parcels) || !parcels.length || !selectedRate) {
       throw requestError(400, 'Addresses, packages and a selected service are required.');
     }
@@ -769,6 +770,8 @@ const createBooking = (guest: boolean) => async (req: Request, res: Response, ne
       guestTokenHash: guestToken ? hashToken(guestToken) : undefined,
       guestTokenExpiresAt: guestToken ? new Date(Date.now() + GUEST_TOKEN_DAYS * 86_400_000) : undefined,
       termsAcceptedAt: guest ? new Date() : undefined,
+      weightAdjustmentAgreement: { acceptedAt: new Date(), version: '2026-12-12',
+        text: 'If the carrier finds my shipment weighs more than booked, I authorize Pilot Courier to charge the extra amount to the same payment method I use for this booking, including PayPal.' },
       shipper,
       recipient,
       parcels,

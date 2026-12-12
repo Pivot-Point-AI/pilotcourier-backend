@@ -120,6 +120,7 @@ export interface IShipment extends Document {
   guestTokenExpiresAt?: Date;
   claimedAt?: Date;
   termsAcceptedAt?: Date;
+  weightAdjustmentAgreement?: { acceptedAt: Date; version: string; text: string };
   shipper: IAddress;
   recipient: IAddress;
   parcels: IParcel[];
@@ -286,6 +287,11 @@ const ShipmentSchema = new Schema<IShipment>(
     guestTokenExpiresAt: { type: Date, select: false },
     claimedAt: { type: Date },
     termsAcceptedAt: { type: Date },
+    weightAdjustmentAgreement: {
+      acceptedAt: Date,
+      version: String,
+      text: String,
+    },
     shipper: { type: AddressSchema, required: true },
     recipient: { type: AddressSchema, required: true },
     parcels: [ParcelSchema],

@@ -40,6 +40,7 @@ const parcel = {weight: 5, weightUnit: 'lbs', length: 10, width: 8, height: 6, d
 const raw = {service_code: '123', service_name: 'Test Ground', total_price: '60.00', currency: 'CAD', transit_days: 2};
 const rate = {serviceCode: '123', carrierId: '123', carrierName: 'Test', serviceName: 'Test Ground', totalCharge: 60, currency: 'CAD', transitDays: 2};
 const booking = {
+  acceptWeightAdjustment: true,
   shipper: address, recipient: {...address, city: 'Vancouver', province: 'BC', postalCode: 'V6B1A1'}, parcels: [parcel], selectedRate: rate,
   shipmentType: 'domestic', packagingType: 'My Packaging', pickupDetails: {method: 'drop_off'},
   guestEmail: 'Guest@Example.com', guestPhone: '4165550100', acceptTerms: true, website: '',
@@ -139,6 +140,8 @@ test('testers mode lets only listed addresses book as guests', async () => {
 for (const [label, change, status] of [
   ['honeypot filled', {website: 'http://spam.example'}, 400],
   ['terms not accepted', {acceptTerms: false}, 400],
+  ['weight agreement missing', {acceptWeightAdjustment: undefined}, 400],
+  ['weight agreement string', {acceptWeightAdjustment: 'true'}, 400],
   ['terms sent as a string', {acceptTerms: 'true'}, 400],
   ['missing email', {guestEmail: undefined}, 400],
   ['two addresses in one field', {guestEmail: 'a@example.com,b@example.com'}, 400],
@@ -203,7 +206,9 @@ test('public config exposes only the mode', () => {
   process.env.GUEST_CHECKOUT_TEST_EMAILS = 'secret@example.com';
   const res = response();
   getPublicConfig({}, res);
-  assert.deepEqual(res.data, {success: true, guestCheckout: 'testers'});
+  assert.equal(res.data.guestCheckout, 'testers');
+  assert.equal(res.data.paypalClientId, process.env.PAYPAL_CLIENT_ID && process.env.PAYPAL_CLIENT_SECRET ? process.env.PAYPAL_CLIENT_ID : null);
+  assert.ok(!('paypalClientSecret' in res.data));
   assert.ok(!JSON.stringify(res.data).includes('secret@example.com'));
 });
 
@@ -340,7 +345,10 @@ test('every route that releases a document requires sign-in, and payment routes 
   assert.ok(route('/payments/stripe/intent', 'post').includes(optionalAuth));
   assert.ok(!route('/shipments/guest/book', 'post').includes(authenticate));
   assert.ok(route('/shipments/guest/book', 'post').length >= 2, 'guest booking has a rate limiter in front');
-  assert.ok(route('/payments/paypal/order', 'post').includes(authenticate), 'PayPal stays owner-only');
+  for (const path of ['/payments/paypal/order', '/payments/paypal/capture']) {
+    assert.ok(route(path, 'post').includes(optionalAuth));
+    assert.ok(route(path, 'post').length >= 3, 'PayPal payment attempts are rate limited');
+  }
   assert.ok(route('/admin/shipments/unclaimed', 'get').length >= 3);
 });
 
@@ -650,4 +658,34 @@ test('the confirmation email attaches the label and every stored document', asyn
   await emailService.sendBookingConfirmation('owner@example.com', s);
   assert.equal(mail.to, 'owner@example.com');
   assert.deepEqual(mail.attachments.map((a) => a.content), ['TEFCRUw=', 'RE9D']);
+});
+
+test('PayPal accepts only the correct guest token and never releases guest labels',async()=>{
+ const axios=require('axios');const t=token();const s=guestShipment(t);s.payment.paypalOrderId='PPGUEST';
+ stub(Shipment,'findOne',async filter=>filter.guestTokenHash===guestLib.hashToken(t)?s:null);
+ stub(axios,'post',async url=>{assert.ok(url.endsWith('/token'));return{data:{access_token:'test'}}});
+ stub(axios,'get',async()=>({data:{id:'PPGUEST',status:'COMPLETED',purchase_units:[{reference_id:s.shipmentNumber,custom_id:id,amount:{currency_code:'CAD',value:'60.00'},payments:{captures:[{status:'COMPLETED',amount:{currency_code:'CAD',value:'60.00'}}]}}]}}));
+ stub(payment,'settlePayment',async()=>{s.labelBase64='SECRET';return paid(s)});
+ assert.equal((await invoke(payments.capturePayPalOrder,{body:{shipmentId:id,orderId:'PPGUEST'}})).status,401);
+ assert.equal((await invoke(payments.capturePayPalOrder,{body:{shipmentId:id,orderId:'PPGUEST'},headers:{'x-guest-token':token()}})).status,404);
+ const r=await invoke(payments.capturePayPalOrder,{body:{shipmentId:id,orderId:'PPGUEST'},headers:{'x-guest-token':t}});
+ assert.equal(r.status,200);assert.equal(r.data.claimRequired,true);assert.equal(r.data.shipment.labelBase64,undefined);assert.ok(!JSON.stringify(r.data).includes('SECRET'));
+});
+
+test('lost PayPal capture response resumes confirmation without creating a second payment',async()=>{
+ const axios=require('axios');const t=token();const s=paid(guestShipment(t));s.payment.method='paypal';s.payment.paypalOrderId='PPCOMPLETED';
+ stub(Shipment,'findOne',async()=>s);stub(axios,'post',()=>assert.fail('network'));stub(axios,'get',()=>assert.fail('network'));
+ const r=await invoke(payments.createPayPalOrder,{body:{shipmentId:id},headers:{'x-guest-token':t}});
+ assert.equal(r.status,200);assert.equal(r.data.orderStatus,'COMPLETED');assert.equal(r.data.orderId,'PPCOMPLETED');
+ assert.equal(r.data.amount,60);assert.equal(r.data.currency,'CAD');assert.equal(r.data.shipment,undefined);
+});
+
+test('PayPal stays unavailable until both real credentials are configured; secret is never public',()=>{
+ const keys=['PAYPAL_CLIENT_ID','PAYPAL_CLIENT_SECRET'];const original=keys.map(k=>process.env[k]);
+ try {
+  for(const [id,secret,expected] of [['your_paypal_client_id','your_paypal_client_secret',null],['public-client','',null],['public-client','private-secret','public-client']]){
+   process.env.PAYPAL_CLIENT_ID=id;process.env.PAYPAL_CLIENT_SECRET=secret;const res=response();getPublicConfig({},res);
+   assert.equal(res.data.paypalClientId,expected);assert.ok(!JSON.stringify(res.data).includes('private-secret'));
+  }
+ } finally {keys.forEach((k,i)=>original[i]===undefined?delete process.env[k]:process.env[k]=original[i]);}
 });

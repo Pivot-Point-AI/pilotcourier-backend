@@ -23,7 +23,7 @@ const parcel={weight:5,weightUnit:'lbs',length:10,width:8,height:6,dimensionUnit
 const raw={service_code:'123',service_name:'Test Ground',total_price:'600.00',currency:'CAD',transit_days:2};
 const quote={originPostal:'M5V3A8',destinationPostal:'V6B1A1',originCity:'Toronto',destinationCity:'Vancouver',packages:[parcel],shipperType:'business',consigneeType:'consumer'};
 const rate={serviceCode:'123',carrierId:'123',carrierName:'Test',serviceName:'Test Ground',totalCharge:600,currency:'CAD',transitDays:2};
-const booking={shipper:address,recipient:address,parcels:[parcel],selectedRate:rate,shipmentType:'domestic',packagingType:'Pallet',pickupDetails:{method:'drop_off'}};
+const booking={acceptWeightAdjustment:true,shipper:address,recipient:address,parcels:[parcel],selectedRate:rate,shipmentType:'domestic',packagingType:'Pallet',pickupDetails:{method:'drop_off'}};
 function document(){return new Shipment({_id:id,userId:owner,shipmentNumber:'PC-TEST',...booking,status:'pending_payment',payment:{amount:600,currency:'CAD',priceVerified:true,status:'pending',stripeIntentId:'pi_test',paypalOrderId:'PPTEST'}});}
 function intent(s=document()){return {id:'pi_test',metadata:{shipmentId:String(s._id),userId:String(s.userId)},status:'succeeded',currency:'cad',amount:60000,amount_received:60000};}
 function paypal(){return {id:'PPTEST',status:'COMPLETED',purchase_units:[{custom_id:id,reference_id:'PC-TEST',amount:{currency_code:'CAD',value:'600.00'},payments:{captures:[{status:'COMPLETED',amount:{currency_code:'CAD',value:'600.00'}}]}}]};}
@@ -271,7 +271,7 @@ test('currency minor units preserve CAD/USD and zero-decimal currencies',()=>{as
 test('Stripe checkout binds provider intent before returning secret and authoritative amount',async()=>{
  const s=document();s.payment.stripeIntentId=undefined;let bound,options;
  stub(Shipment,'findById',async()=>s);stub(Shipment,'findOneAndUpdate',async()=>s);
- stub(payment.stripe.paymentIntents,'create',async (payload,opts)=>{assert.equal(payload.amount,60000);assert.equal(payload.metadata.userId,owner);options=opts;return{id:'pi_created',client_secret:'test-secret'}});
+ stub(payment.stripe.paymentIntents,'create',async (payload,opts)=>{assert.equal(payload.amount,60000);assert.equal(payload.metadata.userId,owner);assert.deepEqual(payload.payment_method_types,['card']);assert.equal(payload.automatic_payment_methods,undefined);options=opts;return{id:'pi_created',client_secret:'test-secret',payment_method_types:['card']}});
  stub(Shipment,'updateOne',async(filter,update)=>{bound=update.$set['payment.stripeIntentId'];return{matchedCount:1}});
  const r=await invoke(payments.createStripeIntent,{body:{shipmentId:id,amount:0.01}});assert.equal(r.status,200);assert.equal(bound,'pi_created');assert.equal(r.data.amount,600);assert.equal(r.data.currency,'CAD');assert.equal(options.idempotencyKey,`shipment-${id}-stripe`);
 });
@@ -294,7 +294,7 @@ for(const packagingType of ['My Packaging','Envelope','Pak','Pallet'])test(`quot
  assert.equal((await invoke(controller.getRates,{body:{...quote,packagingType,weightUnit:'kg',dimensionUnit:'cm',packages:[metric]}})).status,200);const s=document();s.parcels=[metric];s.packagingType=packagingType;await controller.generateLabelForShipment(s);assert.deepEqual(sent.ship.packaging_information,quoted.rate.packaging_information);
 });
 test('carrier HTTP validation errors retain the actual package limit',async()=>{stub(carrier.client,'post',async()=>{throw{response:{status:422,data:{errors:[{errorMessage:'Weight exceeds carrier limit.'}]}}}});const r=await invoke(controller.getRates,{body:quote});assert.equal(r.status,422);assert.match(r.data.message,/Weight exceeds carrier limit/)});
-test('Stripe does not expose a payment secret when booking was cancelled during intent creation',async()=>{const s=document();s.payment.stripeIntentId=undefined;stub(Shipment,'findById',async()=>s);stub(Shipment,'findOneAndUpdate',async()=>s);stub(payment.stripe.paymentIntents,'create',async()=>({id:'pi_new',client_secret:'must-not-return'}));stub(Shipment,'updateOne',async()=>({matchedCount:0}));const r=await invoke(payments.createStripeIntent,{body:{shipmentId:id}});assert.equal(r.status,409);assert.equal(r.data.clientSecret,undefined)});
+test('Stripe does not expose a payment secret when booking was cancelled during intent creation',async()=>{const s=document();s.payment.stripeIntentId=undefined;stub(Shipment,'findById',async()=>s);stub(Shipment,'findOneAndUpdate',async()=>s);stub(payment.stripe.paymentIntents,'create',async()=>({id:'pi_new',client_secret:'must-not-return',payment_method_types:['card']}));stub(Shipment,'updateOne',async()=>({matchedCount:0}));const r=await invoke(payments.createStripeIntent,{body:{shipmentId:id}});assert.equal(r.status,409);assert.equal(r.data.clientSecret,undefined)});
 
 test('quotes are priced for drop-off unless the customer asks for a pickup',async()=>{
  let payload;stub(carrier,'getRates',async p=>{payload=p;return[raw]});
@@ -349,4 +349,35 @@ test('booking refuses a short HTS code for UPS to the US before the customer pay
  assert.ok(at>0,'the check exists');
  assert.ok(at<src.indexOf('await Shipment.create({\n      shipmentNumber'),'and runs before the shipment is created');
  assert.match(src.slice(at,at+700),/status|requestError\(400/);
+});
+
+for(const consent of [undefined,false,'true'])test('booking requires explicit weight agreement: '+consent,async()=>{
+ stub(carrier,'getRates',()=>assert.fail('carrier'));stub(Shipment,'create',()=>assert.fail('database'));
+ const r=await invoke(controller.bookShipment,{body:{...booking,acceptWeightAdjustment:consent}});
+ assert.equal(r.status,400);assert.match(r.data.message,/weight adjustments/);
+});
+test('booking stores server-generated agreement evidence',async()=>{
+ let saved;stub(carrier,'getRates',async()=>[raw]);stub(Shipment,'create',async data=>{saved=data;return new Shipment(data)});
+ assert.equal((await invoke(controller.bookShipment,{body:{...booking,weightAdjustmentAgreement:{text:'forged'}}})).status,201);
+ assert.ok(saved.weightAdjustmentAgreement.acceptedAt instanceof Date);
+ assert.equal(saved.weightAdjustmentAgreement.version,'2026-12-12');
+ assert.match(saved.weightAdjustmentAgreement.text,/same payment method/);assert.match(saved.weightAdjustmentAgreement.text,/PayPal/);
+});
+test('existing unpaid Stripe intent is restricted to card before its secret is returned',async()=>{
+ const s=document();let updated;stub(Shipment,'findById',async()=>s);stub(Shipment,'findOneAndUpdate',async()=>s);
+ stub(payment.stripe.paymentIntents,'retrieve',async()=>({id:'pi_test',status:'requires_payment_method',client_secret:'secret',payment_method_types:['card','klarna']}));
+ stub(payment.stripe.paymentIntents,'update',async(id,body)=>{updated={id,body}});stub(Shipment,'updateOne',async()=>({matchedCount:1}));
+ assert.equal((await invoke(payments.createStripeIntent,{body:{shipmentId:id}})).status,200);
+ assert.deepEqual(updated,{id:'pi_test',body:{payment_method_types:['card']}});
+});
+test('PayPal refund uses the bound capture, original currency and idempotency key',async()=>{
+ const refund=require('../dist/services/refund.service');let sent;
+ stub(axios,'get',async()=>({data:{purchase_units:[{payments:{captures:[{id:'CAPTURE'}]}}]}}));
+ stub(axios,'post',async(url,body,config)=>{if(url.endsWith('/token'))return{data:{access_token:'test'}};sent={url,body,config};return{data:{id:'REFUND',amount:{value:'25.00'}}}});
+ const s=document();s.payment.method='paypal';s.payment.status='completed';
+ await refund.refundShipmentPayment(s,25,'Staff reviewed');
+ assert.ok(sent.url.endsWith('/v2/payments/captures/CAPTURE/refund'));
+ assert.deepEqual(sent.body,{amount:{currency_code:'CAD',value:'25.00'}});
+ assert.equal(sent.config.headers['PayPal-Request-Id'],`refund-${id}-2500`);
+ assert.equal(s.payment.refundedAmount,25);
 });

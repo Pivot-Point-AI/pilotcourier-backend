@@ -59,7 +59,7 @@ test('booking persists package fields and all three references through final car
   Shipment.create = async data => { persisted = new Shipment(data); return persisted; };
   service.createShipment = async payload => { shipPayload = payload; return { order_id: 123, master_tracking_num: 'MOCK', tracking_url: '', documents: [] }; };
   try {
-    const booked = await invoke(controller.bookShipment, { shipper: address, recipient: address, parcels: [parcel], packagingType: 'Pallet', selectedRate: quote.data.rates[0], shipmentType: 'domestic', references });
+    const booked = await invoke(controller.bookShipment, { acceptWeightAdjustment: true, shipper: address, recipient: address, parcels: [parcel], packagingType: 'Pallet', selectedRate: quote.data.rates[0], shipmentType: 'domestic', references });
     assert.equal(booked.status, 201);
     assert.equal(await controller.generateLabelForShipment(persisted), true);
     assert.deepEqual(shipPayload.ship.references, references.map(r => ({ reference_name: r.referenceName, reference_value: r.referenceValue })));

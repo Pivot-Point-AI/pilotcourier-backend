@@ -2,7 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import Stripe from 'stripe';
 import axios from 'axios';
 import Shipment from '../models/Shipment';
-import { ownedShipment, payableShipment, requestError } from '../utils/shipment-access';
+import { payableShipment, requestError } from '../utils/shipment-access';
 import { intentOwnerMarker } from '../utils/guest';
 import { stripe, toMinorUnits, paypalAmount, requirePayable, checkStripeIntent, checkPayPalCapture, settlePayment } from '../services/payment.service';
 import logger from '../utils/logger';
@@ -26,8 +26,15 @@ export const createStripeIntent = async (req: Request, res: Response, next: Next
       : await stripe.paymentIntents.create({
         amount: toMinorUnits(shipment.payment.amount, shipment.payment.currency), currency: shipment.payment.currency.toLowerCase(),
         metadata: { shipmentId: String(shipment._id), userId: intentOwnerMarker(shipment), shipmentNumber: shipment.shipmentNumber, origin: ownOrigin() },
-        automatic_payment_methods: { enabled: true },
+        payment_method_types: ['card'],
       }, { idempotencyKey: `shipment-${shipment._id}-stripe` });
+    // An unpaid intent created before the switch may still offer other Stripe methods.
+    if (pi.payment_method_types.some(type => type !== 'card')) {
+      if (!['requires_payment_method', 'requires_confirmation'].includes(pi.status)) {
+        throw requestError(409, 'This payment is already in progress. Contact support before starting another payment.');
+      }
+      await stripe.paymentIntents.update(pi.id, { payment_method_types: ['card'] });
+    }
     const bound = await Shipment.updateOne({ _id: shipment._id, status: 'pending_payment', 'payment.status': 'pending' }, { $set: { 'payment.stripeIntentId': pi.id } });
     if (bound.matchedCount !== 1) throw requestError(409, 'Shipment is no longer awaiting payment.');
     res.json({ success: true, clientSecret: pi.client_secret, intentId: pi.id, amount: shipment.payment.amount, currency: shipment.payment.currency });
@@ -102,7 +109,13 @@ export const stripeWebhook = async (req: Request, res: Response) => {
 };
 export const createPayPalOrder = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const shipment = await reserveMethod(await ownedShipment(req, req.body.shipmentId), 'paypal');
+    const payable = await payableShipment(req, req.body.shipmentId);
+    // A capture response can be lost after settlement. Let that customer resume confirmation safely.
+    if (payable.payment.status === 'completed' && payable.payment.method === 'paypal' && payable.payment.paypalOrderId) {
+      res.json({ success: true, orderId: payable.payment.paypalOrderId, orderStatus: 'COMPLETED', amount: payable.payment.amount, currency: payable.payment.currency });
+      return;
+    }
+    const shipment = await reserveMethod(payable, 'paypal');
     const headers = await paypalHeaders();
     const order = shipment.payment.paypalOrderId
       ? await axios.get(`${paypalBase()}/v2/checkout/orders/${encodeURIComponent(shipment.payment.paypalOrderId)}`, { headers, timeout: 15000 })
@@ -113,12 +126,12 @@ export const createPayPalOrder = async (req: Request, res: Response, next: NextF
       }, { headers: { ...headers, 'PayPal-Request-Id': `pc-${shipment._id}` }, timeout: 15000 });
     const bound = await Shipment.updateOne({ _id: shipment._id, status: 'pending_payment', 'payment.status': 'pending' }, { $set: { 'payment.paypalOrderId': order.data.id } });
     if (bound.matchedCount !== 1) throw requestError(409, 'Shipment is no longer awaiting payment.');
-    res.json({ success: true, orderId: order.data.id, links: order.data.links });
+    res.json({ success: true, orderId: order.data.id, orderStatus: order.data.status, amount: shipment.payment.amount, currency: shipment.payment.currency });
   } catch (error) { next(error); }
 };
 export const capturePayPalOrder = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const shipment = await ownedShipment(req, req.body.shipmentId);
+    const shipment = await payableShipment(req, req.body.shipmentId);
     const { orderId } = req.body;
     if (typeof orderId !== 'string' || orderId !== shipment.payment.paypalOrderId) throw requestError(400, 'Payment does not belong to this shipment.');
     if (shipment.payment.status !== 'completed') requirePayable(shipment);
@@ -134,7 +147,11 @@ export const capturePayPalOrder = async (req: Request, res: Response, next: Next
       ({ data } = await axios.post(`${url}/capture`, {}, { headers: { ...headers, 'PayPal-Request-Id': `capture-${shipment._id}` }, timeout: 15000 }));
     }
     if (!checkPayPalCapture(data, shipment).ok) throw requestError(400, 'Payment verification failed.');
-    await settlePayment(shipment, 'paypal', orderId);
-    res.json({ success: true, message: 'Payment verified.' });
+    const settled = await settlePayment(shipment, 'paypal', orderId);
+    const releaseLabel = !!settled.userId && String(settled.userId) === (req as any).user?.userId;
+    res.json({ success: true, ...(releaseLabel ? {} : { claimRequired: true }), shipment: {
+      shipmentNumber: settled.shipmentNumber, trackingNumber: settled.trackingNumber, status: settled.status,
+      ...(releaseLabel ? { labelUrl: settled.labelUrl, labelBase64: settled.labelBase64 ? `data:application/pdf;base64,${settled.labelBase64}` : null } : {}),
+    } });
   } catch (error) { next(error); }
 };

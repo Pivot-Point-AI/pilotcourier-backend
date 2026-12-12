@@ -160,8 +160,8 @@ router.get('/shipments/:id/documents', authenticate, downloadDocuments);
 // ── Payments ──────────────────────────────────────────────────────────────────
 router.post('/payments/stripe/intent', optionalAuth, paymentAttemptLimiter, createStripeIntent);
 router.post('/payments/stripe/webhook', stripeWebhook);
-router.post('/payments/paypal/order', authenticate, createPayPalOrder);
-router.post('/payments/paypal/capture', authenticate, capturePayPalOrder);
+router.post('/payments/paypal/order', optionalAuth, paymentAttemptLimiter, createPayPalOrder);
+router.post('/payments/paypal/capture', optionalAuth, paymentAttemptLimiter, capturePayPalOrder);
 
 // ── Admin ─────────────────────────────────────────────────────────────────────
 // Every change an admin makes, and every refused attempt, is recorded (see AdminAudit).
