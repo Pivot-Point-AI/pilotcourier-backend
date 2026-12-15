@@ -10,6 +10,7 @@ process.env.SHIPPING_MARKUP_PERCENT = '0'; process.env.SHIPPING_MIN_MARKUP = '0'
 require('../dist/utils/logger').default.silent = true;
 const service = require('../dist/services/netparcel.service').default;
 const Shipment = require('../dist/models/Shipment').default;
+require('../dist/models/BookingCounter').nextBookingReference = async () => 'PC-1001';
 require('../dist/models/SavedQuote').default.findOneAndUpdate = async () => null;
 const controller = require('../dist/controllers/shipment.controller');
 const { normalizeDeliveryDate } = require('../dist/utils/rate-display');

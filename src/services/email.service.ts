@@ -88,7 +88,7 @@ class EmailService {
   async sendBookingConfirmation(email: string, shipment: any, phone?: string): Promise<void> {
     const content = `
       <div class="greeting">Your shipment is confirmed! ✅</div>
-      <p class="text">Thank you for choosing Pilot Courier. Your shipment has been booked and your label is ready.</p>
+      <p class="text">Thank you for choosing Pilot Courier. ${shipment.status === 'label_pending' ? 'Payment received. We will confirm your customs details and email your label shortly.' : 'Your shipment has been booked and your label is ready.'}</p>
       
       <div class="card">
         <div class="card-row">
@@ -163,7 +163,7 @@ class EmailService {
   async sendGuestReceipt(email: string, shipment: any, claimUrl: string): Promise<void> {
     const content = `
       <div class="greeting">Payment received ✅</div>
-      <p class="text">Thank you for choosing Pilot Courier. Your payment is confirmed and your shipment is booked.</p>
+      <p class="text">Thank you for choosing Pilot Courier. Your payment is confirmed. ${shipment.status === 'label_pending' ? 'We will confirm your customs details if needed and email your label shortly.' : 'Your shipment is booked.'}</p>
       ${this.shipmentCard(shipment)}
       <p class="text"><strong>One more step:</strong> create your free account to unlock your shipping label and documents. They are released only to the account that owns the shipment, so your label stays private.</p>
       <a href="${escapeHtml(claimUrl)}" class="btn">Create your account &amp; get your label</a>
@@ -194,6 +194,10 @@ class EmailService {
 
   /** Sent only once the shipment belongs to a signed-in account (after the claim, or when staff release it). */
   async sendLabelDelivery(email: string, shipment: any): Promise<void> {
+    if (shipment.status === 'label_pending') {
+      await this.sendBookingConfirmation(email, shipment);
+      return;
+    }
     const content = `
       <div class="greeting">Your label and documents are ready ✅</div>
       <p class="text">Print your label and attach it securely to the parcel. The same files are always available in your account.</p>
@@ -381,6 +385,11 @@ class EmailService {
       subject: `[Pilot Courier] ${subject}`.slice(0, 200),
       html: this.getBaseTemplate(content, 'Needs attention'),
     });
+  }
+
+  async sendAdjustmentReceipt(to: string, reference: string, booked: string, actual: string, amount: number, currency: string): Promise<void> {
+    await this.send({ to, subject: `Weight adjustment charged for ${reference}`, html: this.getBaseTemplate(
+      `<p>Booked weight ${escapeHtml(booked)}</p><p>Carrier weight ${escapeHtml(actual)}</p><p>Amount charged ${escapeHtml(amount.toFixed(2))} ${escapeHtml(currency)}</p>`, 'Weight adjustment') }, true);
   }
 
   private async send(options: EmailOptions, rethrow = false): Promise<void> {

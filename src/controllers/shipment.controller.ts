@@ -1,3 +1,5 @@
+import { nextBookingReference } from '../models/BookingCounter';
+import { classifyProducts } from '../services/customs.service';
 import { Request, Response, NextFunction } from 'express';
 import mongoose from 'mongoose';
 import Shipment, { IShipment } from '../models/Shipment';
@@ -45,6 +47,11 @@ const parcelWeight = (shipment: IShipment): { total: number; unit: 'kg' | 'lbs' 
 
 export const generateLabelForShipment = async (shipment: IShipment): Promise<boolean> => {
   try {
+    if (shipment.customsReview?.required) {
+      shipment.status = 'label_pending';
+      shipment.labelFailureMessage = 'Customs details need staff review before the label can be issued.';
+      return false;
+    }
     const pd = shipment.pickupDetails;
     const ss = shipment.specialServices || {};
     const shipDate = pd?.pickupDate || new Date().toISOString().split('T')[0];
@@ -166,12 +173,7 @@ const buildQuoteSignature = (body: Record<string, any>): string => {
   return JSON.stringify(normalized);
 };
 
-const generateShipmentNumber = (): string => {
-  const prefix = 'PC';
-  const timestamp = Date.now().toString(36).toUpperCase();
-  const random = Math.random().toString(36).substring(2, 6).toUpperCase();
-  return `${prefix}-${timestamp}-${random}`;
-};
+const generateShipmentNumber = nextBookingReference;
 
 // This endpoint returns decimal currency amounts. Magnitude never determines units.
 const parseNpPrice = (raw: string | number): number => {
@@ -681,6 +683,9 @@ const createBooking = (guest: boolean) => async (req: Request, res: Response, ne
     const bookingSystems = new Set(parcels.map((p: any) => resolveUnitPair(p?.weightUnit, p?.dimensionUnit)));
     if (bookingSystems.has(null) || bookingSystems.size !== 1) throw requestError(400, 'Use kilograms with centimetres, or pounds with inches, for every package.');
     if (!['drop_off', 'schedule_pickup', undefined].includes(pickupDetails?.method)) throw requestError(400, 'Unsupported pickup method.');
+    if (shipmentType === 'international' && packagingType !== 'Envelope' && !customsInvoice?.products?.length) {
+      throw requestError(400, 'List the items, quantities, made-in countries and values for customs.');
+    }
     if (shipmentType === 'international' && customsInvoice) {
       customsInvoice.reasonForExport = customsInvoice.reasonForExport || DEFAULT_EXPORT_REASON;
       // The currency of the declared values is the customer's statement. It is never assumed.
@@ -694,8 +699,8 @@ const createBooking = (guest: boolean) => async (req: Request, res: Response, ne
         throw requestError(400, 'Unsupported tax ID type for the customs invoice.');
       }
       if (!Array.isArray(customsInvoice.products) || !customsInvoice.products.length ||
-          customsInvoice.products.some((p: any) => !p?.description || !p?.hsCode || !p?.madeIn)) {
-        throw requestError(400, 'Each customs product needs a description, HS code and country of origin.');
+          customsInvoice.products.some((p: any) => !p?.description || !p?.madeIn)) {
+        throw requestError(400, 'Each customs product needs a description and country of origin.');
       }
       // The carrier rejects bad quantities and prices after payment, so every line is checked now.
       customsInvoice.products.forEach((product: any, index: number) => {
@@ -712,12 +717,11 @@ const createBooking = (guest: boolean) => async (req: Request, res: Response, ne
         product.totalPrice = Math.round(quantity * product.unitPrice * 100) / 100;
       });
       customsInvoice.totalValue = Math.round(customsInvoice.products.reduce((sum: number, p: any) => sum + p.totalPrice, 0) * 100) / 100;
-      // The carrier rejects a badly formatted HS code after payment, so refuse (or tidy) it now.
       for (const product of customsInvoice.products) {
-        const hsCode = normalizeHsCode(product.hsCode);
-        if (!hsCode) throw requestError(400, `"${String(product.hsCode).slice(0, 20)}" is not a valid HS code. Use the format 4901.99 (at least 6 digits).`);
-        product.hsCode = hsCode;
+        if (product.hsCode && !normalizeHsCode(product.hsCode)) throw requestError(400, 'Enter a valid optional HS code or leave it for staff review.');
       }
+      classifyProducts(customsInvoice.products);
+
     }
     // The quote is re-run with the pickup method the customer really chose. It must not depend on the carrier name the
     // browser sent: getRates already prices a drop-off-only service (FedEx) as drop-off, and the booked rate is matched
@@ -751,15 +755,10 @@ const createBooking = (guest: boolean) => async (req: Request, res: Response, ne
         message: 'Rates have changed. Please review and select a current rate.', rates: quoteResult.rates });
     }
 
-    // US customs: some carriers refuse the booking, after payment, unless every product has a 10-digit HTS code.
-    if (shipmentType === 'international' && customsInvoice && requiresTenDigitHts(recipient.country, authoritativeRate.carrierName)) {
-      const bad = customsInvoice.products.findIndex((p: any) => !hasTenDigits(p.hsCode));
-      if (bad >= 0) {
-        throw requestError(400, `${authoritativeRate.carrierName} to the United States needs a 10-digit HTS code for every product (for example 6109.10.0004). Product ${bad + 1} has "${String(customsInvoice.products[bad].hsCode).slice(0, 20)}". Look the code up on hts.usitc.gov and enter all 10 digits.`);
-      }
-    }
+    const customsReviewRequired = shipmentType === 'international' && packagingType !== 'Envelope' &&
+      (!customsInvoice?.products?.length || classifyProducts(customsInvoice.products));
 
-    const shipmentNumber = generateShipmentNumber();
+    const shipmentNumber = await generateShipmentNumber();
 
     const shipment = await Shipment.create({
       shipmentNumber,
@@ -770,8 +769,8 @@ const createBooking = (guest: boolean) => async (req: Request, res: Response, ne
       guestTokenHash: guestToken ? hashToken(guestToken) : undefined,
       guestTokenExpiresAt: guestToken ? new Date(Date.now() + GUEST_TOKEN_DAYS * 86_400_000) : undefined,
       termsAcceptedAt: guest ? new Date() : undefined,
-      weightAdjustmentAgreement: { acceptedAt: new Date(), version: '2026-12-12',
-        text: 'If the carrier finds my shipment weighs more than booked, I authorize Pilot Courier to charge the extra amount to the same payment method I use for this booking, including PayPal.' },
+      weightAdjustmentAgreement: { acceptedAt: new Date(), version: '2026-12-15',
+        text: 'I authorize Pilot Courier to save my payment method securely with the payment provider and charge it later for any carrier weight adjustment, including applicable service charges. I will receive an email with the booked weight, carrier weight and amount charged. PayPal is available when connected and authorized.' },
       shipper,
       recipient,
       parcels,
@@ -784,6 +783,7 @@ const createBooking = (guest: boolean) => async (req: Request, res: Response, ne
       specialServices,
       references,
       customsInvoice,
+      customsReview: { required: !!customsReviewRequired },
       notifyRecipient: notifyRecipient !== false,
       status: 'pending_payment',
       payment: {

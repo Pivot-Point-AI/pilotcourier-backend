@@ -1,3 +1,4 @@
+import Adjustment from '../models/Adjustment';
 import { Request, Response, NextFunction } from 'express';
 import Stripe from 'stripe';
 import axios from 'axios';
@@ -21,12 +22,14 @@ export const createStripeIntent = async (req: Request, res: Response, next: Next
   try {
     // Card payment is open to the signed-in owner and to the holder of a guest shipment's token.
     const shipment = await reserveMethod(await payableShipment(req, req.body.shipmentId), 'stripe');
+    const customer = shipment.payment.stripeIntentId ? null : await stripe.customers.create({ metadata: { shipmentId: String(shipment._id) } }, { idempotencyKey: `shipment-customer-${shipment._id}` });
     const pi = shipment.payment.stripeIntentId
       ? await stripe.paymentIntents.retrieve(shipment.payment.stripeIntentId)
       : await stripe.paymentIntents.create({
         amount: toMinorUnits(shipment.payment.amount, shipment.payment.currency), currency: shipment.payment.currency.toLowerCase(),
         metadata: { shipmentId: String(shipment._id), userId: intentOwnerMarker(shipment), shipmentNumber: shipment.shipmentNumber, origin: ownOrigin() },
         payment_method_types: ['card'],
+        customer: customer!.id, setup_future_usage: 'off_session',
       }, { idempotencyKey: `shipment-${shipment._id}-stripe` });
     // An unpaid intent created before the switch may still offer other Stripe methods.
     if (pi.payment_method_types.some(type => type !== 'card')) {
@@ -34,6 +37,10 @@ export const createStripeIntent = async (req: Request, res: Response, next: Next
         throw requestError(409, 'This payment is already in progress. Contact support before starting another payment.');
       }
       await stripe.paymentIntents.update(pi.id, { payment_method_types: ['card'] });
+    }
+    if (shipment.payment.stripeIntentId && !pi.customer && ['requires_payment_method', 'requires_confirmation'].includes(pi.status)) {
+      const savedCustomer = await stripe.customers.create({ metadata: { shipmentId: String(shipment._id) } }, { idempotencyKey: `shipment-customer-${shipment._id}` });
+      await stripe.paymentIntents.update(pi.id, { customer: savedCustomer.id, setup_future_usage: 'off_session' });
     }
     const bound = await Shipment.updateOne({ _id: shipment._id, status: 'pending_payment', 'payment.status': 'pending' }, { $set: { 'payment.stripeIntentId': pi.id } });
     if (bound.matchedCount !== 1) throw requestError(409, 'Shipment is no longer awaiting payment.');
@@ -52,6 +59,16 @@ async function alertOps(subject: string, lines: string[]) {
  */
 export async function handleSucceededIntent(pi: Stripe.PaymentIntent): Promise<'ignored' | 'settled' | 'refunded' | 'needs_staff'> {
   // The same Stripe account can serve other environments (a developer's computer). Their payments are not ours.
+  if (pi.metadata?.adjustmentId) {
+    if (/^[a-f\d]{24}$/i.test(pi.metadata.adjustmentId) && pi.status === 'succeeded') {
+      const row = await Adjustment.findById(pi.metadata.adjustmentId);
+      if (row && (!row.providerId || row.providerId === pi.id) && pi.currency === row.currency?.toLowerCase() &&
+          pi.amount === toMinorUnits(row.amount!, row.currency!) && pi.amount_received === pi.amount) {
+        row.providerId = pi.id; row.status = 'succeeded'; await row.save();
+      }
+    }
+    return 'ignored';
+  }
   if (!intentBelongsToThisSite(pi)) return 'ignored';
   const shipmentId = pi.metadata?.shipmentId || '';
   if (!/^[a-f\d]{24}$/i.test(shipmentId)) return 'ignored';
@@ -120,6 +137,7 @@ export const createPayPalOrder = async (req: Request, res: Response, next: NextF
     const order = shipment.payment.paypalOrderId
       ? await axios.get(`${paypalBase()}/v2/checkout/orders/${encodeURIComponent(shipment.payment.paypalOrderId)}`, { headers, timeout: 15000 })
       : await axios.post(`${paypalBase()}/v2/checkout/orders`, {
+        ...(process.env.PAYPAL_VAULT_ENABLED === 'true' ? { payment_source: { paypal: { attributes: { vault: { store_in_vault: 'ON_SUCCESS', usage_type: 'MERCHANT', customer_type: 'CONSUMER' } } } } } : {}),
         intent: 'CAPTURE', purchase_units: [{ reference_id: shipment.shipmentNumber, custom_id: String(shipment._id),
           amount: { currency_code: shipment.payment.currency, value: paypalAmount(shipment.payment.amount, shipment.payment.currency) },
           description: `Pilot Courier ${shipment.shipmentNumber}` }],
@@ -147,6 +165,8 @@ export const capturePayPalOrder = async (req: Request, res: Response, next: Next
       ({ data } = await axios.post(`${url}/capture`, {}, { headers: { ...headers, 'PayPal-Request-Id': `capture-${shipment._id}` }, timeout: 15000 }));
     }
     if (!checkPayPalCapture(data, shipment).ok) throw requestError(400, 'Payment verification failed.');
+    const vault = data.payment_source?.paypal?.attributes?.vault;
+    if (vault?.status === 'VAULTED' && typeof vault.id === 'string') await Shipment.updateOne({ _id: shipment._id }, { $set: { 'payment.paypalVaultId': vault.id } });
     const settled = await settlePayment(shipment, 'paypal', orderId);
     const releaseLabel = !!settled.userId && String(settled.userId) === (req as any).user?.userId;
     res.json({ success: true, ...(releaseLabel ? {} : { claimRequired: true }), shipment: {

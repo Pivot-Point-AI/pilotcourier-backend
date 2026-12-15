@@ -75,7 +75,7 @@ export async function settlePayment(shipment: IShipment, method: 'stripe' | 'pay
     try {
       await (await import('./email.service')).default.sendOpsAlert(`Paid booking without a label: ${claimed.shipmentNumber}`, [
         `Shipment ${claimed._id} (${claimed.shipmentNumber}) is paid but the label could not be bought.`,
-        claimed.labelFailure === 'uncertain'
+        claimed.customsReview?.required ? 'Confirm the customs classification, approve it in Admin, then issue the label.' : claimed.labelFailure === 'uncertain'
           ? 'The carrier did not answer, so the order may exist. Check NetParcel before retrying, to avoid a second booking.'
           : 'The carrier refused the order. Correct the cause and retry the label.',
         `Reason: ${claimed.labelFailureMessage || 'unknown'}`]);

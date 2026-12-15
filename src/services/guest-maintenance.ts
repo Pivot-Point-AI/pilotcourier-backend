@@ -1,3 +1,4 @@
+import { sendPendingAdjustmentReceipts } from './adjustment-notifications';
 import Shipment from '../models/Shipment';
 import emailService from './email.service';
 import { issueRecoveryToken } from './payment.service';
@@ -80,6 +81,7 @@ export async function sendGuestReminders(now = Date.now()): Promise<number> {
 /** Runs both jobs now and then hourly. The timer never keeps the process alive on its own. */
 export function startGuestMaintenance(): void {
   const run = () => {
+    sendPendingAdjustmentReceipts().catch(error => logger.error('Adjustment receipt retry failed', error));
     purgeUnpaidGuestBookings().catch((error) => logger.error('Guest booking cleanup failed', error));
     sendGuestReminders().catch((error) => logger.error('Guest reminders failed', error));
   };

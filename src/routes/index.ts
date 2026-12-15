@@ -1,3 +1,7 @@
+import Adjustment from '../models/Adjustment';
+import { chargeAdjustment } from '../controllers/adjustment.controller';
+import { approveCustoms } from '../controllers/customs.controller';
+import { catalogue } from '../services/customs.service';
 import subdivisions from '../data/subdivisions.json';
 import { downloadInvoice } from '../controllers/invoice.controller';
 import { Router } from 'express';
@@ -172,6 +176,14 @@ router.get('/admin/shipments', authenticate, requireAdmin, getAllShipments);
 router.get('/admin/shipments/unclaimed', authenticate, requireAdmin, getUnclaimedShipments);
 router.post('/admin/shipments/:id/release-label', authenticate, requireAdmin, releaseGuestLabel);
 router.post('/admin/shipments/:id/retry-label', authenticate, requireAdmin, retryLabel);
+router.get('/admin/shipments/:id/adjustments', authenticate, requireAdmin, async (req, res, next) => {
+  try {
+    if (!/^[a-f\d]{24}$/i.test(req.params.id)) return res.status(400).json({ success: false, message: 'Invalid shipment.',});
+    res.json({ adjustments: await Adjustment.find({ shipmentId: req.params.id }).sort({ createdAt: -1 }).lean() });
+  } catch (error) { next(error); }
+});
+router.post('/admin/shipments/:id/charge-adjustment', authenticate, requireAdmin, chargeAdjustment);
+router.post('/admin/shipments/:id/approve-customs', authenticate, requireAdmin, approveCustoms);
 router.post('/admin/shipments/:id/refund', authenticate, requireAdmin, refundCancelledShipment);
 router.patch('/admin/shipments/:id/status', authenticate, requireAdmin, updateShipmentStatus);
 router.patch('/admin/shipments/:id/price', authenticate, requireAdmin, overridePrice);
@@ -231,6 +243,8 @@ router.get('/geo/cities', async (req, res) => {
 });
 
 // ── Health ────────────────────────────────────────────────────────────────────
+router.get('/customs/items', (_req, res) => res.json({ items: catalogue.map(({ hsCode, ...item }) => item) }));
+
 router.get('/health', (_req, res) => res.json({ status: 'ok', service: 'Pilot Courier API', timestamp: new Date() }));
 
 export default router;

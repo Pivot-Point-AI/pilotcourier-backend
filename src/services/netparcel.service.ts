@@ -239,7 +239,7 @@ class NetParcelService {
       const status = Number(error?.response?.status);
       // A 4xx answer means the order was refused. A timeout, a dropped connection or a 5xx may have booked it.
       const outcome = status >= 400 && status < 500 ? 'rejected' : 'uncertain';
-      throw Object.assign(new Error(error?.response?.data?.message || 'Failed to create shipment with netParcel'), { outcome });
+      throw Object.assign(new Error((error?.response?.data?.errors || []).map((e: any) => e?.errorMessage).filter(Boolean).join(' ') || error?.response?.data?.message || 'Failed to create shipment with netParcel'), { outcome });
     }
   }
 

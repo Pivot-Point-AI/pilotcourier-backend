@@ -3,17 +3,21 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 process.env.JWT_SECRET='test-only-jwt-secret-not-used-anywhere-else-0123456789';process.env.STRIPE_WEBHOOK_SECRET='whsec_test_only';process.env.VERCEL='1';process.env.SHIPPING_MARKUP_PERCENT='0';process.env.SHIPPING_MIN_MARKUP='0';process.env.SHIPPING_MIN_MARKUP_DOMESTIC='0';
 require('../dist/utils/logger').default.silent=true;
+require('../dist/models/BookingCounter').nextBookingReference = async () => 'PC-1001';
 const Shipment=require('../dist/models/Shipment').default;
+require('../dist/models/User').default.findById=()=>({select:async()=>null});
 require('../dist/models/SavedQuote').default.findOneAndUpdate=async()=>null;
 const carrier=require('../dist/services/netparcel.service').default;
 const controller=require('../dist/controllers/shipment.controller');
 const payment=require('../dist/services/payment.service');
+require('../dist/services/email.service').default.transporter.sendMail=async()=>({});
 const payments=require('../dist/controllers/payment.controller');
 const {downloadInvoice}=require('../dist/controllers/invoice.controller');
 const {errorHandler}=require('../dist/middleware/error.middleware');
 const postal=require('../dist/utils/postal');
 const {lookupPostal}=require('../dist/services/postal.service');
 const axios=require('axios');
+payment.stripe.customers.create=async()=>({id:'cus_test'});
 const originals=[];
 function stub(object,key,fn){originals.push([object,key,object[key]]);object[key]=fn;}
 afterEach(()=>{while(originals.length){const [o,k,v]=originals.pop();o[k]=v;}});
@@ -343,12 +347,10 @@ test('US shipments with UPS, Purolator, FedEx, DHL or Asendia need a 10-digit HT
  assert.equal(hasTenDigits('6109.10'),false);
 });
 
-test('booking refuses a short HTS code for UPS to the US before the customer pays',async()=>{
- const src=fs.readFileSync('src/controllers/shipment.controller.ts','utf8');
- const at=src.indexOf('requiresTenDigitHts(recipient.country');
- assert.ok(at>0,'the check exists');
- assert.ok(at<src.indexOf('await Shipment.create({\n      shipmentNumber'),'and runs before the shipment is created');
- assert.match(src.slice(at,at+700),/status|requestError\(400/);
+test('booking accepts a short code into staff review before any label purchase',async()=>{
+ let saved;stub(carrier,'getRates',async()=>[raw]);stub(Shipment,'create',async data=>{saved=data;return new Shipment(data)});
+ const r=await invoke(controller.bookShipment,{body:{...booking,shipmentType:'international',customsInvoice:{currency:'CAD',products:[{description:'Coat',quantity:1,unitPrice:10,madeIn:'CA',hsCode:'6109.10'}]}}});
+ assert.equal(r.status,201);assert.equal(saved.customsReview.required,true);
 });
 
 for(const consent of [undefined,false,'true'])test('booking requires explicit weight agreement: '+consent,async()=>{
@@ -360,15 +362,16 @@ test('booking stores server-generated agreement evidence',async()=>{
  let saved;stub(carrier,'getRates',async()=>[raw]);stub(Shipment,'create',async data=>{saved=data;return new Shipment(data)});
  assert.equal((await invoke(controller.bookShipment,{body:{...booking,weightAdjustmentAgreement:{text:'forged'}}})).status,201);
  assert.ok(saved.weightAdjustmentAgreement.acceptedAt instanceof Date);
- assert.equal(saved.weightAdjustmentAgreement.version,'2026-12-12');
- assert.match(saved.weightAdjustmentAgreement.text,/same payment method/);assert.match(saved.weightAdjustmentAgreement.text,/PayPal/);
+ assert.equal(saved.weightAdjustmentAgreement.version,'2026-12-15');
+ assert.match(saved.weightAdjustmentAgreement.text,/payment method/);assert.match(saved.weightAdjustmentAgreement.text,/PayPal/);
 });
 test('existing unpaid Stripe intent is restricted to card before its secret is returned',async()=>{
  const s=document();let updated;stub(Shipment,'findById',async()=>s);stub(Shipment,'findOneAndUpdate',async()=>s);
  stub(payment.stripe.paymentIntents,'retrieve',async()=>({id:'pi_test',status:'requires_payment_method',client_secret:'secret',payment_method_types:['card','klarna']}));
- stub(payment.stripe.paymentIntents,'update',async(id,body)=>{updated={id,body}});stub(Shipment,'updateOne',async()=>({matchedCount:1}));
+ const updates=[];stub(payment.stripe.paymentIntents,'update',async(id,body)=>{updates.push({id,body})});stub(Shipment,'updateOne',async()=>({matchedCount:1}));
  assert.equal((await invoke(payments.createStripeIntent,{body:{shipmentId:id}})).status,200);
- assert.deepEqual(updated,{id:'pi_test',body:{payment_method_types:['card']}});
+ assert.deepEqual(updates[0],{id:'pi_test',body:{payment_method_types:['card']}});
+ assert.deepEqual(updates[1],{id:'pi_test',body:{customer:'cus_test',setup_future_usage:'off_session'}});
 });
 test('PayPal refund uses the bound capture, original currency and idempotency key',async()=>{
  const refund=require('../dist/services/refund.service');let sent;

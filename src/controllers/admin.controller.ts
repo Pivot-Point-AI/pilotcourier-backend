@@ -245,6 +245,7 @@ export const retryLabel = async (req: Request, res: Response, next: NextFunction
     if (!found || found.status !== 'label_pending' || found.payment.status !== 'completed') {
       return res.status(409).json({ success: false, message: 'Only a paid shipment waiting for its label can be retried.' });
     }
+    if (found.customsReview?.required) return res.status(409).json({ success: false, message: 'Confirm customs codes before retrying the label.' });
     if (found.labelFailure === 'uncertain' && req.body?.confirmNotBooked !== true) {
       return res.status(409).json({ success: false, needsConfirmation: true,
         message: 'The carrier did not answer the first time, so the order may exist. Check NetParcel, then retry with confirmNotBooked: true.' });

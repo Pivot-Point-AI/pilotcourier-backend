@@ -76,6 +76,10 @@ export interface ICustomsProduct {
   quantity: number;
   description: string;
   hsCode?: string;
+  catalogueId?: string;
+  material?: string;
+  audience?: string;
+  classificationSource?: string;
   madeIn: string;
   cusma?: boolean;
   section232?: boolean;
@@ -108,6 +112,7 @@ export interface IRate {
 
 export interface IShipment extends Document {
   shipmentNumber: string;
+  customsReview?: { required: boolean; approvedAt?: Date; approvedBy?: string };
   userId?: mongoose.Types.ObjectId;
   guestEmail?: string;
   guestPhone?: string;
@@ -152,6 +157,7 @@ export interface IShipment extends Document {
     transactionId?: string;
     priceVerified?: boolean;
     stripeIntentId?: string;
+    paypalVaultId?: string;
     paypalOrderId?: string;
     refundId?: string;
     refundedAmount?: number;
@@ -258,6 +264,7 @@ const CustomsProductSchema = new Schema<ICustomsProduct>({
   quantity: { type: Number, required: true },
   description: { type: String, required: true },
   hsCode: { type: String },
+  catalogueId: String, material: String, audience: String, classificationSource: String,
   madeIn: { type: String, required: true },
   cusma: { type: Boolean, default: false },
   section232: { type: Boolean, default: false },
@@ -277,6 +284,7 @@ const CustomsInvoiceSchema = new Schema<ICustomsInvoice>({
 const ShipmentSchema = new Schema<IShipment>(
   {
     shipmentNumber: { type: String, required: true, unique: true },
+    customsReview: { required: Boolean, approvedAt: Date, approvedBy: String },
     userId: { type: Schema.Types.ObjectId, ref: 'User' },
     guestEmail: { type: String },
     guestPhone: { type: String },
@@ -328,6 +336,7 @@ const ShipmentSchema = new Schema<IShipment>(
       transactionId: { type: String },
       priceVerified: { type: Boolean, default: false },
       stripeIntentId: { type: String },
+      paypalVaultId: { type: String, select: false },
       paypalOrderId: { type: String },
       refundId: { type: String },
       refundedAmount: { type: Number },
