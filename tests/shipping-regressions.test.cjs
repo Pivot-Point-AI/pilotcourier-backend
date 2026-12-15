@@ -3,6 +3,7 @@ const { test } = require('node:test');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+process.env.LIVE_BOOKINGS_ENABLED = 'true';
 const { execFileSync } = require('node:child_process');
 const ts = require('typescript');
 process.env.VERCEL = '1';

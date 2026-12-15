@@ -82,3 +82,25 @@ test('old bookings without consent cannot be charged', async () => {
   stub(payments.stripe.paymentIntents,'create',()=>assert.fail('charge without consent'));
   assert.equal((await invoke()).status,409);
 });
+
+test('public bookings default closed for guests and signed-in customers while approved testers and staff retain access', async () => {
+  const access = require('../dist/utils/booking-access');
+  const User = require('../dist/models/User').default;
+  const saved = Object.fromEntries(['LIVE_BOOKINGS_ENABLED','GUEST_CHECKOUT_ENABLED','GUEST_CHECKOUT_TEST_EMAILS'].map(k=>[k,process.env[k]]));
+  try {
+    delete process.env.LIVE_BOOKINGS_ENABLED;
+    process.env.GUEST_CHECKOUT_ENABLED='testers';
+    process.env.GUEST_CHECKOUT_TEST_EMAILS='approved@example.test';
+    stub(User,'findById',()=>({select:async()=>({email:'public@example.test',role:'customer',isActive:true})}));
+    assert.equal(access.liveBookingsEnabled(),false);
+    await assert.rejects(access.assertBookingAccess('customer'),{statusCode:403});
+    await assert.rejects(access.assertBookingAccess(undefined,'public@example.test'),{statusCode:403});
+    await access.assertBookingAccess(undefined,'approved@example.test');
+    User.findById=()=>({select:async()=>({email:'approved@example.test',role:'customer',isActive:true})});
+    await access.assertBookingAccess('tester');
+    User.findById=()=>({select:async()=>({role:'admin',isActive:true})});
+    await access.assertBookingAccess('admin');
+    process.env.LIVE_BOOKINGS_ENABLED='true';
+    await access.assertBookingAccess('customer');
+  } finally { for(const [k,v] of Object.entries(saved)) { if(v===undefined)delete process.env[k]; else process.env[k]=v; } }
+});

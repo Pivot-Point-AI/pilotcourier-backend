@@ -1,6 +1,7 @@
 const {test, afterEach}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
+process.env.LIVE_BOOKINGS_ENABLED='true';
 process.env.JWT_SECRET='test-only-jwt-secret-not-used-anywhere-else-0123456789';process.env.STRIPE_WEBHOOK_SECRET='whsec_test_only';process.env.VERCEL='1';process.env.SHIPPING_MARKUP_PERCENT='0';process.env.SHIPPING_MIN_MARKUP='0';process.env.SHIPPING_MIN_MARKUP_DOMESTIC='0';
 require('../dist/utils/logger').default.silent=true;
 require('../dist/models/BookingCounter').nextBookingReference = async () => 'PC-1001';

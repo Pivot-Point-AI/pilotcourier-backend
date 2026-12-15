@@ -1,4 +1,5 @@
 import { nextBookingReference } from '../models/BookingCounter';
+import { assertBookingAccess } from '../utils/booking-access';
 import { classifyProducts } from '../services/customs.service';
 import { Request, Response, NextFunction } from 'express';
 import mongoose from 'mongoose';
@@ -675,6 +676,7 @@ const createBooking = (guest: boolean) => async (req: Request, res: Response, ne
     }
 
     if (!guest && !userId) throw requestError(401, 'Authentication required.');
+    await assertBookingAccess(userId, guestContact?.email);
     if (req.body.acceptWeightAdjustment !== true) throw requestError(400, 'Please agree to carrier weight adjustments before proceeding to payment.');
     if (!shipper || !recipient || !Array.isArray(parcels) || !parcels.length || !selectedRate) {
       throw requestError(400, 'Addresses, packages and a selected service are required.');

@@ -1,6 +1,7 @@
 const {test, afterEach} = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
+process.env.LIVE_BOOKINGS_ENABLED = 'true';
 process.env.JWT_SECRET = 'test-only-jwt-secret-not-used-anywhere-else-0123456789';
 process.env.VERCEL = '1';
 process.env.SHIPPING_MARKUP_PERCENT = '0';
