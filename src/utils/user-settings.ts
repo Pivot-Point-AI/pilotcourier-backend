@@ -11,6 +11,7 @@ export interface UserSettings {
   shopifyDutiesTaxes: boolean;
   addressValidation: boolean;
   showRetailPrices: boolean;
+  skipPayment: boolean;
 }
 
 // What the Settings page shows for a person who has never saved it (the same defaults netParcel shows).
@@ -24,6 +25,7 @@ export const DEFAULT_SETTINGS: UserSettings = {
   shopifyDutiesTaxes: false,
   addressValidation: true,
   showRetailPrices: false,
+  skipPayment: false,
 };
 
 const ENUMS: Record<string, readonly string[]> = {
@@ -32,7 +34,7 @@ const ENUMS: Record<string, readonly string[]> = {
   unit: ['metric', 'imperial'],
   labelSize: ['4x6', 'letter'],
 };
-const BOOLEANS = ['showSteps', 'notifyRecipient', 'shopifyDutiesTaxes', 'addressValidation', 'showRetailPrices'] as const;
+const BOOLEANS = ['showSteps', 'notifyRecipient', 'shopifyDutiesTaxes', 'addressValidation', 'showRetailPrices', 'skipPayment'] as const;
 
 /** Keeps only known keys with valid values. Returns null when something is present but invalid. */
 export function parseSettingsInput(body: any): Partial<UserSettings> | null {

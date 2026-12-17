@@ -86,6 +86,7 @@ export interface IUser extends Document {
     shopifyDutiesTaxes?: boolean;
     addressValidation?: boolean;
     showRetailPrices?: boolean;
+    skipPayment?: boolean;
   };
   settingsSavedAt?: Date;
   resetPasswordToken?: string;
@@ -184,6 +185,7 @@ const UserSchema = new Schema<IUser>(
       shopifyDutiesTaxes: { type: Boolean },
       addressValidation: { type: Boolean },
       showRetailPrices: { type: Boolean },
+      skipPayment: { type: Boolean },
     },
     settingsSavedAt: { type: Date },
     resetPasswordToken: { type: String, select: false },
