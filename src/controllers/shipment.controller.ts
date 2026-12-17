@@ -860,6 +860,47 @@ export async function supersedeUnpaidShipment(oldId: string, userId: string, new
 export const bookShipment = createBooking(false);
 export const bookGuestShipment = createBooking(true);
 
+// Removes database ids and version keys so a stored document can be sent back through the normal booking checks.
+const withoutDbKeys = (value: unknown): any =>
+  JSON.parse(JSON.stringify(value ?? null), (key, v) => (key === '_id' || key === '__v' ? undefined : v));
+
+// ── POST /api/shipments/:id/resume ───────────────────────────────────────────
+// "Pay now" on a saved, unpaid booking. The old price is never charged: the saved details go back through the normal
+// booking path, which asks the carrier for a fresh quote. Unchanged price: a new booking replaces the old one (nothing
+// is sent to the carrier and nobody is charged). Changed price: 409 RATE_CHANGED with the fresh rates; the customer
+// confirms the new total and calls again with expectedTotal, which the server still checks against the fresh quote.
+export const resumeShipment = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const userId = (req as any).user?.userId;
+    if (!userId) throw requestError(401, 'Authentication required.');
+    const { id } = req.params;
+    if (!/^[a-f\d]{24}$/i.test(id)) throw requestError(400, 'Invalid shipment ID.');
+    const old: any = await Shipment.findOne({ _id: id, userId: new mongoose.Types.ObjectId(userId), isGuest: { $ne: true },
+      status: 'pending_payment', 'payment.status': 'pending', netparcelOrderId: { $exists: false } }).lean();
+    if (!old) throw requestError(404, 'This booking can no longer be paid. Please start a new shipment.');
+    const expected = req.body?.expectedTotal;
+    if (expected !== undefined && !(typeof expected === 'number' && Number.isFinite(expected) && expected > 0)) {
+      throw requestError(400, 'Invalid confirmed price.');
+    }
+    const stored = withoutDbKeys(old.selectedRate) || {};
+    const body = {
+      shipper: withoutDbKeys(old.shipper), recipient: withoutDbKeys(old.recipient), parcels: withoutDbKeys(old.parcels),
+      packagingType: old.packagingType, shipmentType: old.shipmentType,
+      selectedRate: { ...stored, totalCharge: expected !== undefined ? expected : stored.totalCharge },
+      pickupDetails: withoutDbKeys(old.pickupDetails) ?? undefined, specialServices: withoutDbKeys(old.specialServices) ?? {},
+      references: withoutDbKeys(old.references) || [], customsInvoice: withoutDbKeys(old.customsInvoice) ?? undefined,
+      notifyRecipient: old.notifyRecipient,
+      // A new booking needs the customer's own agreement again; it is never carried over silently.
+      acceptWeightAdjustment: req.body?.acceptWeightAdjustment === true,
+      supersedesShipmentId: String(old._id),
+    };
+    const forwarded = Object.assign(Object.create(req), { body });
+    return await bookShipment(forwarded as Request, res, next);
+  } catch (error) {
+    next(error);
+  }
+};
+
 // ── POST /api/shipments/:id/confirm-payment ──────────────────────────────────
 export const confirmPayment = async (req: Request, res: Response, next: NextFunction) => {
   try {

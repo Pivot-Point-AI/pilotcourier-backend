@@ -25,7 +25,7 @@ import {
 } from '../controllers/auth.controller';
 import {
   getRates, bookShipment, bookGuestShipment, confirmPayment, claimShipment, trackShipment, cancelShipment,
-  getMyShipments, getMyShipment, downloadLabel, downloadDocuments,
+  getMyShipments, getMyShipment, downloadLabel, downloadDocuments, resumeShipment,
 } from '../controllers/shipment.controller';
 import { getPublicConfig } from '../controllers/config.controller';
 import { createStripeIntent, stripeWebhook, createPayPalOrder, capturePayPalOrder } from '../controllers/payment.controller';
@@ -177,6 +177,7 @@ router.post('/shipments/guest/book', guestBookLimiter, bookGuestShipment);
 // Owner (signed in) or guest-token holder; the controller decides what a guest may receive back.
 router.post('/shipments/:id/confirm-payment', optionalAuth, paymentAttemptLimiter, confirmPayment);
 router.post('/shipments/:id/claim', authenticate, claimLimiter, claimShipment);
+router.post('/shipments/:id/resume', authenticate, paymentAttemptLimiter, resumeShipment);
 router.get('/shipments/track/:trackingNumber', trackShipment);
 router.post('/shipments/:id/cancel', authenticate, auditAdminActions, cancelShipment);
 router.get('/shipments/my', authenticate, getMyShipments);
