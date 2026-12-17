@@ -3,7 +3,7 @@ import { chargeAdjustment } from '../controllers/adjustment.controller';
 import { approveCustoms } from '../controllers/customs.controller';
 import { catalogue } from '../services/customs.service';
 import subdivisions from '../data/subdivisions.json';
-import { downloadInvoice } from '../controllers/invoice.controller';
+import { downloadInvoice, listInvoices, getInvoice } from '../controllers/invoice.controller';
 import {
   getInboxCounts, getCustomerDetail, setCustomerActive, listTickets, updateTicket, listMessages, updateMessage, listAdjustments, getNetparcelOrder,
 } from '../controllers/admin-manage.controller';
@@ -14,10 +14,11 @@ import { submitContact, subscribeNewsletter } from '../controllers/contact.contr
 import {
   register, login, getMe, updateProfile, updateFullProfile,
   forgotPassword, resetPassword,
-  addSavedAddress, deleteSavedAddress,
-  getPackages, addPackage, deletePackage,
-  getProducts, addProduct, deleteProduct,
+  addSavedAddress, deleteSavedAddress, updateSavedAddress, importSavedAddresses,
+  getPackages, addPackage, deletePackage, updatePackage,
+  getProducts, addProduct, deleteProduct, updateProduct, importProducts,
   getTickets, createTicket,
+  getStores, addStore, deleteStore,
   getSavedQuotes, deleteSavedQuote,
   getSettings, updateSettings,
 } from '../controllers/auth.controller';
@@ -27,6 +28,7 @@ import {
 } from '../controllers/shipment.controller';
 import { getPublicConfig } from '../controllers/config.controller';
 import { createStripeIntent, stripeWebhook, createPayPalOrder, capturePayPalOrder } from '../controllers/payment.controller';
+import { getPaymentHistory } from '../controllers/payment-history.controller';
 import {
   getAllShipments, getDashboardStats, updateShipmentStatus, overridePrice, getAllUsers, getNewsletterSubscribers,
   getUnclaimedShipments, releaseGuestLabel, retryLabel, refundCancelledShipment, getAuditLog,
@@ -115,20 +117,30 @@ router.put('/auth/settings', authenticate, updateSettings);
 router.patch('/auth/profile/full', authenticate, updateFullProfile);
 router.post('/auth/addresses', authenticate, addSavedAddress);
 router.delete('/auth/addresses/:addressId', authenticate, deleteSavedAddress);
+router.put('/auth/addresses/:addressId', authenticate, updateSavedAddress);
+router.post('/auth/addresses/import', authenticate, importSavedAddresses);
 
 // ── Saved Packages ────────────────────────────────────────────────────────────
 router.get('/auth/packages', authenticate, getPackages);
 router.post('/auth/packages', authenticate, addPackage);
 router.delete('/auth/packages/:packageId', authenticate, deletePackage);
+router.put('/auth/packages/:packageId', authenticate, updatePackage);
 
 // ── Saved Products ────────────────────────────────────────────────────────────
 router.get('/auth/products', authenticate, getProducts);
 router.post('/auth/products', authenticate, addProduct);
 router.delete('/auth/products/:productId', authenticate, deleteProduct);
+router.put('/auth/products/:productId', authenticate, updateProduct);
+router.post('/auth/products/import', authenticate, importProducts);
 
 // ── Tickets ───────────────────────────────────────────────────────────────────
 router.get('/auth/tickets', authenticate, getTickets);
 router.post('/auth/tickets', authenticate, createTicket);
+
+// ── Store connection requests ─────────────────────────────────────────────────
+router.get('/auth/stores', authenticate, getStores);
+router.post('/auth/stores', authenticate, addStore);
+router.delete('/auth/stores/:storeId', authenticate, deleteStore);
 
 // ── Saved Quotes ──────────────────────────────────────────────────────────────
 router.get('/auth/quotes', authenticate, getSavedQuotes);
@@ -164,12 +176,15 @@ router.get('/shipments/track/:trackingNumber', trackShipment);
 router.post('/shipments/:id/cancel', authenticate, auditAdminActions, cancelShipment);
 router.get('/shipments/my', authenticate, getMyShipments);
 router.get('/shipments/:id/invoice', authenticate, downloadInvoice);
+router.get('/invoices', authenticate, listInvoices);
+router.get('/invoices/:id', authenticate, getInvoice);
 router.get('/shipments/:id/label', authenticate, downloadLabel);
 router.get('/shipments/:id/documents', authenticate, downloadDocuments);
 
 // ── Payments ──────────────────────────────────────────────────────────────────
 router.post('/payments/stripe/intent', optionalAuth, paymentAttemptLimiter, createStripeIntent);
 router.post('/payments/stripe/webhook', stripeWebhook);
+router.get('/payments/history', authenticate, getPaymentHistory);
 router.post('/payments/paypal/order', optionalAuth, paymentAttemptLimiter, createPayPalOrder);
 router.post('/payments/paypal/capture', optionalAuth, paymentAttemptLimiter, capturePayPalOrder);
 

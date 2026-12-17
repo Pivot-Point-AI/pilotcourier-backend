@@ -22,6 +22,7 @@ import { closePaymentIntent, isAutoRefundableCancellation, autoRefundCancelledSh
 import { isPostalFormatValid } from '../utils/postal';
 import { decideCancellation, torontoInstant } from '../utils/cancellation-policy';
 import { asString, escapeRegex, clampInt } from '../utils/sanitize';
+import Adjustment from '../models/Adjustment';
 
 // Books the shipment with netParcel and attaches the returned label/tracking
 // number to the shipment doc. Used both by confirmPayment (synchronous, client-
@@ -1165,55 +1166,129 @@ export const cancelShipment = async (req: Request, res: Response, next: NextFunc
 };
 
 // ── GET /api/shipments/my ────────────────────────────────────────────────────
-// Sorted server-side so ordering holds across pages.
+// Sorted server-side so ordering holds across pages. `sortBy` is either a legacy key (createdAt_desc ...) or
+// netParcel's "order" / "date" with `sortDir` asc | desc. Order numbers are handed out in creation order, so
+// "order" sorts on _id (creation order) and "date" on the booking date.
 const HISTORY_SORTS: Record<string, Record<string, 1 | -1>> = {
   createdAt_desc: { createdAt: -1 },
   createdAt_asc: { createdAt: 1 },
   amount_desc: { 'payment.amount': -1, createdAt: -1 },
   amount_asc: { 'payment.amount': 1, createdAt: -1 },
 };
+const historySort = (sortBy: unknown, sortDir: unknown): Record<string, 1 | -1> => {
+  const dir: 1 | -1 = sortDir === 'asc' ? 1 : -1;
+  if (sortBy === 'order') return { _id: dir };
+  if (sortBy === 'date') return { createdAt: dir, _id: dir };
+  return HISTORY_SORTS[String(sortBy)] || HISTORY_SORTS.createdAt_desc;
+};
+const orderNumberOf = (value: unknown): number | null => {
+  const n = parseInt(asString(value, 20).replace(/^PC-/i, ''), 10);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+};
 
 export const getMyShipments = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const userId = new mongoose.Types.ObjectId((req as any).user.userId);
-    const { status, excludeStatus, sortBy, search, dateFrom, dateTo } = req.query;
-    // Clamp paging: an uncapped `limit` lets one request pull every shipment (and its label) in one go.
+    const { status, excludeStatus, sortBy, sortDir, search, dateFrom, dateTo } = req.query;
+    // Clamp paging: an uncapped `limit` lets one request pull every shipment in one go (netParcel's largest page is 100).
     const page = clampInt(req.query.page, 1, 1, 100000);
-    const limit = clampInt(req.query.limit, 10, 1, 50);
+    const limit = clampInt(req.query.limit, 10, 1, 100);
 
     const query: any = { userId };
-    if (typeof status === 'string' && status && status !== 'all') query.status = status;
-    else if (typeof excludeStatus === 'string' && excludeStatus) query.status = { $ne: excludeStatus };
-    // `search` is user input: accept a plain string only and escape it, so neither {"$ne": ""} nor a
-    // catastrophic-backtracking pattern ever reaches Mongo.
-    const searchText = asString(search, 100);
-    if (searchText) {
-      const pattern = escapeRegex(searchText);
-      query.$or = [
-        { shipmentNumber: { $regex: pattern, $options: 'i' } },
-        { trackingNumber: { $regex: pattern, $options: 'i' } },
-        { 'shipper.city': { $regex: pattern, $options: 'i' } },
-        { 'recipient.city': { $regex: pattern, $options: 'i' } },
-      ];
+    const and: any[] = [];
+    // `status` may be one value or a comma list. "exception" = paid but the carrier order could not be created.
+    const statusText = asString(status, 200);
+    if (statusText && statusText !== 'all') {
+      const parts = statusText.split(',').map(p => p.trim()).filter(Boolean).slice(0, 12);
+      const ors: any[] = [];
+      const plain = parts.filter(p => p !== 'exception');
+      if (plain.length) ors.push({ status: { $in: plain } });
+      if (parts.includes('exception')) ors.push({ status: { $in: ['paid', 'label_pending'] }, labelFailure: { $in: ['rejected', 'uncertain'] } });
+      if (ors.length) and.push(ors.length === 1 ? ors[0] : { $or: ors });
+    } else if (typeof excludeStatus === 'string' && excludeStatus) query.status = { $ne: excludeStatus };
+    // Free-text inputs are user input: accept plain strings only and escape them, so neither {"$ne": ""} nor a
+    // catastrophic-backtracking pattern ever reaches Mongo. Each netParcel filter has its own parameter so they never cross-match.
+    const rx = (value: unknown) => { const t = asString(value, 100); return t ? { $regex: escapeRegex(t), $options: 'i' } : null; };
+    const searchRx = rx(search);
+    if (searchRx) {
+      and.push({ $or: [
+        { shipmentNumber: searchRx }, { trackingNumber: searchRx },
+        { 'shipper.city': searchRx }, { 'recipient.city': searchRx },
+      ] });
     }
-    if (dateFrom || dateTo) {
+    const trackingRx = rx(req.query.tracking);
+    if (trackingRx) query.trackingNumber = trackingRx;
+    const referenceRx = rx(req.query.reference);
+    if (referenceRx) and.push({ references: { $elemMatch: { referenceValue: referenceRx } } });
+    const fromToRx = rx(req.query.shipFromTo);
+    if (fromToRx) {
+      and.push({ $or: ['shipper', 'recipient'].flatMap(side => ['name', 'company', 'city', 'postalCode'].map(f => ({ [`${side}.${f}`]: fromToRx }))) });
+    }
+    const carrierText = asString(req.query.carrier, 60);
+    if (carrierText) {
+      const first = carrierText.split(/\s+/)[0];
+      and.push({ $or: [
+        { 'selectedRate.carrierName': { $regex: `^${escapeRegex(carrierText)}`, $options: 'i' } },
+        { 'selectedRate.carrierName': { $regex: `^${escapeRegex(first)}\\b`, $options: 'i' } },
+        { 'selectedRate.serviceName': { $regex: escapeRegex(carrierText), $options: 'i' } },
+      ] });
+    }
+    const serviceText = asString(req.query.service, 100);
+    if (serviceText) query['selectedRate.serviceName'] = serviceText;
+    // Order ID range: PC-1001 -> 1001.
+    const orderFrom = orderNumberOf(req.query.orderFrom);
+    const orderTo = orderNumberOf(req.query.orderTo);
+    if (orderFrom !== null || orderTo !== null) {
+      const num = { $convert: { input: { $substrCP: ['$shipmentNumber', 3, 20] }, to: 'int', onError: null, onNull: null } };
+      const checks: any[] = [{ $ne: [num, null] }];
+      if (orderFrom !== null) checks.push({ $gte: [num, orderFrom] });
+      if (orderTo !== null) checks.push({ $lte: [num, orderTo] });
+      and.push({ $expr: { $and: checks } });
+    }
+    if (and.length) query.$and = and;
+    const validDate = (v: unknown) => { const d = new Date(String(v)); return Number.isNaN(d.getTime()) ? null : d; };
+    const from = dateFrom ? validDate(dateFrom) : null;
+    const to = dateTo ? validDate(dateTo) : null;
+    if (from || to) {
       query.createdAt = {};
-      if (dateFrom) query.createdAt.$gte = new Date(dateFrom as string);
-      if (dateTo) { const end = new Date(dateTo as string); end.setHours(23, 59, 59, 999); query.createdAt.$lte = end; }
+      if (from) query.createdAt.$gte = from;
+      if (to) { to.setHours(23, 59, 59, 999); query.createdAt.$lte = to; }
     }
 
-    const shipments = await Shipment.find(query)
-      .sort(HISTORY_SORTS[String(sortBy)] || HISTORY_SORTS.createdAt_desc)
+    const shipments: any[] = await Shipment.find(query)
+      .select('-labelBase64')
+      .sort(historySort(sortBy, sortDir))
       .skip((page - 1) * limit)
       .limit(limit)
       .lean();
 
+    // Billed weight / charge exist only once the carrier's invoice was matched and the extra amount was charged.
+    // Otherwise nothing is added and the list shows the quoted value once.
+    if (shipments.length) {
+      const adjustments: any[] = await Adjustment.find({ shipmentId: { $in: shipments.map(s => s._id) }, status: 'succeeded' }).sort({ createdAt: 1 }).lean();
+      const byShipment = new Map<string, any[]>();
+      for (const a of adjustments) { const k = String(a.shipmentId); byShipment.set(k, [...(byShipment.get(k) || []), a]); }
+      for (const s of shipments) {
+        const rows = byShipment.get(String(s._id));
+        if (!rows?.length) continue;
+        const extra = rows.reduce((t, a) => t + (typeof a.amount === 'number' ? a.amount : 0), 0);
+        s.billed = {
+          weight: rows[rows.length - 1].carrierWeight || undefined,
+          charge: Math.round(((s.payment?.amount || 0) + extra) * 100) / 100,
+          currency: s.payment?.currency,
+        };
+      }
+    }
+
     const total = await Shipment.countDocuments(query);
+
+    const services = (await Shipment.distinct('selectedRate.serviceName', { userId })).filter((x: unknown) => typeof x === 'string' && x).sort();
 
     res.json({
       success: true,
       shipments,
       pagination: { page, limit, total, pages: Math.ceil(total / limit) },
+      filterOptions: { services },
     });
   } catch (error) {
     next(error);

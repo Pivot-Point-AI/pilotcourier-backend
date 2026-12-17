@@ -24,8 +24,28 @@ export interface ISavedProduct {
   originCountry: string;
 }
 
+/** A customer asking us to connect an online store. Nothing is synced automatically: our team finishes the setup. */
+export const STORE_PLATFORMS = [
+  'Amazon Seller Central', 'BigCommerce', 'BigCommerce2.0', 'eBay', 'Etsy', 'Magento2.0',
+  'ShipHero', 'Shopify', 'Squarespace', 'Wix', 'WooCommerce',
+] as const;
+export const MAX_STORE_REQUESTS = 20;
+
+export interface IStoreRequest {
+  _id?: any;
+  platform: (typeof STORE_PLATFORMS)[number];
+  storeName: string;
+  storeUrl: string;
+  status: 'Pending setup';
+  createdAt: Date;
+  updatedAt: Date;
+}
+
 export interface ITicket {
   _id?: any;
+  /** Customer-facing number, a sequence per account. Older tickets have none; the API numbers them by position. */
+  ticketNumber?: number;
+  contactEmail?: string;
   subject: string;
   type: string;
   message: string;
@@ -50,8 +70,10 @@ export interface IUser extends Document {
   totpSecret?: string;
   lastTotpStep?: number;
   company?: string;
+  invoicingEmail?: string;
   address?: {
     street: string;
+    street2?: string;
     city: string;
     province: string;
     postalCode: string;
@@ -59,22 +81,27 @@ export interface IUser extends Document {
   };
   savedAddresses: Array<{
     _id?: any;
-    label: string;
+    label?: string;
     name: string;
     company?: string;
     street: string;
     street2?: string;
     city: string;
-    province: string;
+    province?: string;
     postalCode: string;
     country: string;
-    phone: string;
+    phone?: string;
     email?: string;
-    isDefault: boolean;
+    /** Legacy "default address" flag from before Default From / Default To existed. */
+    isDefault?: boolean;
+    residential?: boolean;
+    isDefaultFrom?: boolean;
+    isDefaultTo?: boolean;
   }>;
   savedPackages: ISavedPackage[];
   savedProducts: ISavedProduct[];
   tickets: ITicket[];
+  storeRequests: IStoreRequest[];
   /** System Settings page. No defaults here on purpose: see utils/user-settings.ts. */
   settings?: {
     language?: 'en' | 'fr';
@@ -97,24 +124,28 @@ export interface IUser extends Document {
   fullName: string;
 }
 
+// netParcel contacts can have no state, phone or email (e.g. overseas contacts), so those are optional here.
 const AddressSchema = new Schema({
-  label: { type: String, default: 'Home' },
-  name: { type: String, required: true },
-  company: { type: String },
-  street: { type: String, required: true },
-  street2: { type: String },
-  city: { type: String, required: true },
-  province: { type: String, required: true },
-  postalCode: { type: String, required: true },
-  country: { type: String, required: true, default: 'CA' },
-  phone: { type: String, required: true },
-  email: { type: String },
+  label: { type: String },
+  name: { type: String, required: true, trim: true },
+  company: { type: String, trim: true },
+  street: { type: String, required: true, trim: true },
+  street2: { type: String, trim: true },
+  city: { type: String, required: true, trim: true },
+  province: { type: String, trim: true },
+  postalCode: { type: String, required: true, trim: true },
+  country: { type: String, required: true, default: 'CA', trim: true },
+  phone: { type: String, trim: true },
+  email: { type: String, trim: true, lowercase: true },
   isDefault: { type: Boolean, default: false },
+  residential: { type: Boolean, default: false },
+  isDefaultFrom: { type: Boolean, default: false },
+  isDefaultTo: { type: Boolean, default: false },
 });
 
 const SavedPackageSchema = new Schema({
-  name: { type: String, required: true },
-  description: { type: String },
+  name: { type: String, required: true, trim: true },
+  description: { type: String, trim: true },
   length: { type: Number, required: true },
   width: { type: Number, required: true },
   height: { type: Number, required: true },
@@ -125,15 +156,24 @@ const SavedPackageSchema = new Schema({
 }, { timestamps: true });
 
 const SavedProductSchema = new Schema({
-  productName: { type: String, required: true },
-  productCode: { type: String, required: true },
-  description: { type: String },
-  harmonizedCode: { type: String },
+  productName: { type: String, required: true, trim: true },
+  productCode: { type: String, required: true, trim: true },
+  description: { type: String, trim: true },
+  harmonizedCode: { type: String, trim: true },
   unitPrice: { type: Number, default: 0 },
-  originCountry: { type: String, default: 'CA' },
+  originCountry: { type: String, default: 'CA', trim: true },
+}, { timestamps: true });
+
+const StoreRequestSchema = new Schema({
+  platform: { type: String, enum: STORE_PLATFORMS, required: true },
+  storeName: { type: String, required: true, trim: true, maxlength: 80 },
+  storeUrl: { type: String, required: true, trim: true, maxlength: 200 },
+  status: { type: String, enum: ['Pending setup'], default: 'Pending setup' },
 }, { timestamps: true });
 
 const TicketSchema = new Schema({
+  ticketNumber: { type: Number },
+  contactEmail: { type: String, maxlength: 254 },
   subject: { type: String, required: true },
   type: { type: String, default: 'general' },
   message: { type: String, required: true },
@@ -164,8 +204,10 @@ const UserSchema = new Schema<IUser>(
     totpSecret: { type: String, select: false },
     lastTotpStep: { type: Number, select: false },
     company: { type: String },
+    invoicingEmail: { type: String, trim: true, lowercase: true },
     address: {
       street: { type: String },
+      street2: { type: String },
       city: { type: String },
       province: { type: String },
       postalCode: { type: String },
@@ -175,6 +217,7 @@ const UserSchema = new Schema<IUser>(
     savedPackages: [SavedPackageSchema],
     savedProducts: [SavedProductSchema],
     tickets: [TicketSchema],
+    storeRequests: [StoreRequestSchema],
     settings: {
       language: { type: String, enum: ['en', 'fr'] },
       showSteps: { type: Boolean },

@@ -1,13 +1,17 @@
 import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import crypto from 'crypto';
-import User from '../models/User';
+import User, { STORE_PLATFORMS, MAX_STORE_REQUESTS } from '../models/User';
 import SavedQuote from '../models/SavedQuote';
 import emailService from '../services/email.service';
 import logger from '../utils/logger';
 import { jwtSecret } from '../config/env';
 import { asString, isSingleEmail } from '../utils/sanitize';
 import { serializeSettings, parseSettingsInput } from '../utils/user-settings';
+import {
+  cleanAddress, cleanProduct, cleanPackage, importCsv, ADDRESS_CSV_COLUMNS, PRODUCT_CSV_COLUMNS,
+  MAX_SAVED_ADDRESSES, MAX_SAVED_PRODUCTS, MAX_SAVED_PACKAGES,
+} from '../utils/saved-items';
 
 
 
@@ -185,6 +189,9 @@ export const getMe = async (req: Request, res: Response, next: NextFunction) => 
         email: user.email,
         phone: user.phone,
         role: user.role,
+        company: user.company,
+        invoicingEmail: user.invoicingEmail,
+        address: user.address,
         savedAddresses: user.savedAddresses,
         settings: serializeSettings(user),
       },
@@ -209,22 +216,84 @@ export const updateProfile = async (req: Request, res: Response, next: NextFunct
   }
 };
 
+// Only one contact can be the Default From and one the Default To; setting it on one clears it on the others.
+const applyAddressDefaults = (addresses: any[], keep: any) => {
+  for (const a of addresses) {
+    if (a === keep) continue;
+    if (keep.isDefaultFrom) { a.isDefaultFrom = false; a.isDefault = false; }
+    if (keep.isDefaultTo) a.isDefaultTo = false;
+  }
+};
+
 export const addSavedAddress = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const user = await User.findById((req as any).user.userId);
     if (!user) return res.status(404).json({ success: false, message: 'User not found.' });
 
-    if (req.body.isDefault) {
-      user.savedAddresses.forEach((addr) => (addr.isDefault = false));
+    const parsed = cleanAddress(req.body);
+    if (parsed.error) return res.status(400).json({ success: false, message: parsed.error });
+    if (user.savedAddresses.length >= MAX_SAVED_ADDRESSES) {
+      return res.status(400).json({ success: false, message: `You can save up to ${MAX_SAVED_ADDRESSES} contacts. Delete some before adding more.` });
     }
 
-    user.savedAddresses.push(req.body);
+    user.savedAddresses.push({ ...parsed.value, isDefault: parsed.value!.isDefaultFrom } as any);
+    applyAddressDefaults(user.savedAddresses as any[], user.savedAddresses[user.savedAddresses.length - 1]);
     await user.save();
 
     res.json({ success: true, message: 'Address saved.', addresses: user.savedAddresses });
   } catch (error) {
     next(error);
   }
+};
+
+// ── PUT /api/auth/addresses/:addressId ───────────────────────────────────────
+export const updateSavedAddress = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const user = await User.findById((req as any).user.userId);
+    if (!user) return res.status(404).json({ success: false, message: 'User not found.' });
+    const addr: any = user.savedAddresses.find((a: any) => a._id.toString() === req.params.addressId);
+    if (!addr) return res.status(404).json({ success: false, message: 'Contact not found.' });
+
+    const parsed = cleanAddress(req.body);
+    if (parsed.error) return res.status(400).json({ success: false, message: parsed.error });
+
+    addr.set({ ...parsed.value, isDefault: parsed.value!.isDefaultFrom });
+    applyAddressDefaults(user.savedAddresses as any[], addr);
+    await user.save();
+    res.json({ success: true, message: 'Contact updated.', addresses: user.savedAddresses });
+  } catch (error) { next(error); }
+};
+
+// ── POST /api/auth/addresses/import ──────────────────────────────────────────
+// Body: { csv: string, erase?: boolean }. The whole file must be valid or nothing is imported.
+export const importSavedAddresses = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const user = await User.findById((req as any).user.userId);
+    if (!user) return res.status(404).json({ success: false, message: 'User not found.' });
+    const { rows, errors } = importCsv(req.body?.csv, ADDRESS_CSV_COLUMNS, cleanAddress, ['name', 'street', 'city', 'postalCode']);
+    if (errors.length) return res.status(400).json({ success: false, message: errors[0], errors });
+
+    const erase = req.body?.erase === true;
+    const total = (erase ? 0 : user.savedAddresses.length) + rows.length;
+    if (total > MAX_SAVED_ADDRESSES) {
+      return res.status(400).json({ success: false, message: `That would make ${total} contacts. The limit is ${MAX_SAVED_ADDRESSES}.` });
+    }
+    // Defaults inside an import: keep only the first Default From / Default To row.
+    let seenFrom = false, seenTo = false;
+    const fresh = rows.map((r) => {
+      const row = { ...r, isDefault: false };
+      if (row.isDefaultFrom) { if (seenFrom) row.isDefaultFrom = false; seenFrom = true; row.isDefault = row.isDefaultFrom; }
+      if (row.isDefaultTo) { if (seenTo) row.isDefaultTo = false; seenTo = true; }
+      return row;
+    });
+    if (erase) user.savedAddresses = [] as any;
+    for (const row of fresh) {
+      user.savedAddresses.push(row as any);
+      if (row.isDefaultFrom || row.isDefaultTo) applyAddressDefaults(user.savedAddresses as any[], user.savedAddresses[user.savedAddresses.length - 1]);
+    }
+    await user.save();
+    res.json({ success: true, message: `${fresh.length} contact${fresh.length === 1 ? '' : 's'} imported.`, imported: fresh.length, addresses: user.savedAddresses });
+  } catch (error) { next(error); }
 };
 
 // ── DELETE /api/auth/addresses/:addressId ────────────────────────────────────
@@ -248,13 +317,40 @@ export const getPackages = async (req: Request, res: Response, next: NextFunctio
   } catch (error) { next(error); }
 };
 
+// The unit a person works in is their saved Settings choice (default metric, same as netParcel).
+const packageUnits = (user: any) =>
+  user?.settings?.unit === 'imperial'
+    ? { dimensionUnit: 'in', weightUnit: 'lbs' }
+    : { dimensionUnit: 'cm', weightUnit: 'kg' };
+
 export const addPackage = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const user = await User.findById((req as any).user.userId);
     if (!user) return res.status(404).json({ success: false, message: 'User not found.' });
-    user.savedPackages.push(req.body);
+    const parsed = cleanPackage(req.body);
+    if (parsed.error) return res.status(400).json({ success: false, message: parsed.error });
+    if (user.savedPackages.length >= MAX_SAVED_PACKAGES) {
+      return res.status(400).json({ success: false, message: `You can save up to ${MAX_SAVED_PACKAGES} packages. Delete some before adding more.` });
+    }
+    user.savedPackages.push({ ...parsed.value, ...packageUnits(user) } as any);
     await user.save();
     res.json({ success: true, message: 'Package saved.', packages: user.savedPackages });
+  } catch (error) { next(error); }
+};
+
+// ── PUT /api/auth/packages/:packageId ────────────────────────────────────────
+// A saved package keeps the units it was created with, so its numbers never change meaning on edit.
+export const updatePackage = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const user = await User.findById((req as any).user.userId);
+    if (!user) return res.status(404).json({ success: false, message: 'User not found.' });
+    const pkg: any = user.savedPackages.find((p: any) => p._id.toString() === req.params.packageId);
+    if (!pkg) return res.status(404).json({ success: false, message: 'Package not found.' });
+    const parsed = cleanPackage(req.body);
+    if (parsed.error) return res.status(400).json({ success: false, message: parsed.error });
+    pkg.set(parsed.value);
+    await user.save();
+    res.json({ success: true, message: 'Package updated.', packages: user.savedPackages });
   } catch (error) { next(error); }
 };
 
@@ -282,9 +378,49 @@ export const addProduct = async (req: Request, res: Response, next: NextFunction
   try {
     const user = await User.findById((req as any).user.userId);
     if (!user) return res.status(404).json({ success: false, message: 'User not found.' });
-    user.savedProducts.push(req.body);
+    const parsed = cleanProduct(req.body);
+    if (parsed.error) return res.status(400).json({ success: false, message: parsed.error });
+    if (user.savedProducts.length >= MAX_SAVED_PRODUCTS) {
+      return res.status(400).json({ success: false, message: `You can save up to ${MAX_SAVED_PRODUCTS} products. Delete some before adding more.` });
+    }
+    user.savedProducts.push(parsed.value as any);
     await user.save();
     res.json({ success: true, message: 'Product saved.', products: user.savedProducts });
+  } catch (error) { next(error); }
+};
+
+// ── PUT /api/auth/products/:productId ────────────────────────────────────────
+export const updateProduct = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const user = await User.findById((req as any).user.userId);
+    if (!user) return res.status(404).json({ success: false, message: 'User not found.' });
+    const prod: any = user.savedProducts.find((p: any) => p._id.toString() === req.params.productId);
+    if (!prod) return res.status(404).json({ success: false, message: 'Product not found.' });
+    const parsed = cleanProduct(req.body);
+    if (parsed.error) return res.status(400).json({ success: false, message: parsed.error });
+    prod.set(parsed.value);
+    await user.save();
+    res.json({ success: true, message: 'Product updated.', products: user.savedProducts });
+  } catch (error) { next(error); }
+};
+
+// ── POST /api/auth/products/import ───────────────────────────────────────────
+// Body: { csv: string, erase?: boolean }. The whole file must be valid or nothing is imported.
+export const importProducts = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const user = await User.findById((req as any).user.userId);
+    if (!user) return res.status(404).json({ success: false, message: 'User not found.' });
+    const { rows, errors } = importCsv(req.body?.csv, PRODUCT_CSV_COLUMNS, cleanProduct, ['productName', 'productCode', 'description', 'harmonizedCode']);
+    if (errors.length) return res.status(400).json({ success: false, message: errors[0], errors });
+    const erase = req.body?.erase === true;
+    const total = (erase ? 0 : user.savedProducts.length) + rows.length;
+    if (total > MAX_SAVED_PRODUCTS) {
+      return res.status(400).json({ success: false, message: `That would make ${total} products. The limit is ${MAX_SAVED_PRODUCTS}.` });
+    }
+    if (erase) user.savedProducts = [] as any;
+    for (const row of rows) user.savedProducts.push(row as any);
+    await user.save();
+    res.json({ success: true, message: `${rows.length} product${rows.length === 1 ? '' : 's'} imported.`, imported: rows.length, products: user.savedProducts });
   } catch (error) { next(error); }
 };
 
@@ -301,10 +437,70 @@ export const deleteProduct = async (req: Request, res: Response, next: NextFunct
 };
 
 // ── Tickets ───────────────────────────────────────────────────────────────────
+// Customer-facing vocabulary follows netParcel: Types Billing / Tech Support / Others, Status Initiated / In Progress / Closed.
+// Stored values are unchanged ('open' | 'in_progress' | 'closed', free-text type) because the admin Support page and its
+// counters read them. Old tickets are mapped on the way out, so nothing needs migrating.
+const TICKET_TYPES = ['Billing', 'Tech Support', 'Others'] as const;
+const TICKET_STATUS_LABEL: Record<string, string> = { open: 'Initiated', in_progress: 'In Progress', closed: 'Closed' };
+const ticketTypeLabel = (raw: unknown): string => {
+  const t = String(raw || '').toLowerCase();
+  if (t.includes('bill') || t.includes('rate dispute')) return 'Billing';
+  if (t.includes('tech')) return 'Tech Support';
+  return 'Others';
+};
+/** Older tickets have no number: they are numbered by position (the list only ever grows at the end). */
+const effectiveTicketNumber = (t: any, index: number): number => (typeof t.ticketNumber === 'number' ? t.ticketNumber : index + 1);
+
+const serializeTicket = (t: any, index: number) => ({
+  _id: t._id,
+  ticketNumber: effectiveTicketNumber(t, index),
+  subject: t.subject,
+  type: ticketTypeLabel(t.type),
+  status: t.status,
+  statusLabel: TICKET_STATUS_LABEL[t.status] || 'Initiated',
+  orderNumber: t.orderNumber || '',
+  contactEmail: t.contactEmail || '',
+  message: t.message,
+  adminNote: t.adminNote || '',
+  handledAt: t.handledAt,
+  createdAt: t.createdAt,
+  updatedAt: t.updatedAt,
+});
+
+const startOfDay = (v: unknown, offsetMin: number, end: boolean): Date | null => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(asString(v, 10));
+  if (!m) return null;
+  const ms = Date.UTC(+m[1], +m[2] - 1, +m[3], end ? 23 : 0, end ? 59 : 0, end ? 59 : 0, end ? 999 : 0) + offsetMin * 60000;
+  return Number.isFinite(ms) ? new Date(ms) : null;
+};
+
+// GET /api/auth/tickets?dateFrom&dateTo&ticketNumber&orderNumber&type&status&tzOffset — every filter optional.
 export const getTickets = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const user = await User.findById((req as any).user.userId);
-    res.json({ success: true, tickets: user?.tickets || [] });
+    const q = req.query;
+    const offset = Math.max(-840, Math.min(840, parseInt(String(q.tzOffset ?? '0'), 10) || 0));
+    const from = startOfDay(q.dateFrom, offset, false);
+    const to = startOfDay(q.dateTo, offset, true);
+    const number = asString(q.ticketNumber, 12).replace(/^#/, '');
+    const order = asString(q.orderNumber, 40).toLowerCase();
+    const type = asString(q.type, 20);
+    const statusWanted = asString(q.status, 20).toLowerCase().replace(/\s+/g, '_');
+    const statusKey = Object.entries(TICKET_STATUS_LABEL).find(([k, v]) => k === statusWanted || v.toLowerCase().replace(/\s+/g, '_') === statusWanted)?.[0];
+
+    const tickets = (user?.tickets || [])
+      .map((t: any, i: number) => serializeTicket(t, i))
+      .filter((t: any) => {
+        if (from && new Date(t.createdAt) < from) return false;
+        if (to && new Date(t.createdAt) > to) return false;
+        if (number && String(t.ticketNumber) !== number) return false;
+        if (order && !t.orderNumber.toLowerCase().includes(order)) return false;
+        if (type && type !== 'All' && t.type !== type) return false;
+        if (statusKey && t.status !== statusKey) return false;
+        return true;
+      })
+      .sort((a: any, b: any) => b.ticketNumber - a.ticketNumber);
+    res.json({ success: true, tickets });
   } catch (error) { next(error); }
 };
 
@@ -312,9 +508,74 @@ export const createTicket = async (req: Request, res: Response, next: NextFuncti
   try {
     const user = await User.findById((req as any).user.userId);
     if (!user) return res.status(404).json({ success: false, message: 'User not found.' });
-    user.tickets.push({ ...req.body, status: 'open' } as any);
+
+    // Whitelisted fields only: the body never decides status, number or notes.
+    const subject = asString(req.body?.subject, 150);
+    const message = asString(req.body?.message, 400);
+    const type = asString(req.body?.type, 20);
+    const orderNumber = asString(req.body?.orderNumber, 40);
+    const email = asString(req.body?.contactEmail, 254).toLowerCase();
+    if (!subject || !message) return res.status(400).json({ success: false, message: 'Subject and comments are required.' });
+    if (!(TICKET_TYPES as readonly string[]).includes(type)) return res.status(400).json({ success: false, message: 'Please choose a ticket type.' });
+    if (email && !isSingleEmail(email)) return res.status(400).json({ success: false, message: 'Please enter a valid email address.' });
+
+    const ticketNumber = user.tickets.reduce((max: number, t: any, i: number) => Math.max(max, effectiveTicketNumber(t, i)), 0) + 1;
+    user.tickets.push({ ticketNumber, subject, type, message, orderNumber: orderNumber || undefined, contactEmail: email || user.email, status: 'open' } as any);
     await user.save();
-    res.json({ success: true, message: 'Ticket submitted.', tickets: user.tickets });
+    const created = serializeTicket(user.tickets[user.tickets.length - 1], user.tickets.length - 1);
+    res.json({ success: true, message: 'Ticket submitted.', ticket: created });
+  } catch (error) { next(error); }
+};
+
+// ── Stores (connection requests) ──────────────────────────────────────────────
+// Saving a store does not connect anything. It records the request on the account and our team finishes the integration.
+const serializeStore = (s: any) => ({ _id: s._id, platform: s.platform, storeName: s.storeName, storeUrl: s.storeUrl, status: s.status || 'Pending setup', createdAt: s.createdAt });
+
+const cleanStoreUrl = (raw: string): string | null => {
+  const text = raw.trim();
+  if (!text || /\s/.test(text)) return null;
+  try {
+    const url = new URL(/^https?:\/\//i.test(text) ? text : `https://${text}`);
+    if (!['http:', 'https:'].includes(url.protocol) || !url.hostname.includes('.') || url.username || url.password) return null;
+    return url.toString().replace(/\/$/, '').slice(0, 200);
+  } catch { return null; }
+};
+
+export const getStores = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const user = await User.findById((req as any).user.userId);
+    res.json({ success: true, stores: (user?.storeRequests || []).map(serializeStore) });
+  } catch (error) { next(error); }
+};
+
+export const addStore = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const platform = asString(req.body?.platform, 40);
+    const storeName = asString(req.body?.storeName, 80);
+    const storeUrl = cleanStoreUrl(asString(req.body?.storeUrl, 200));
+    if (!(STORE_PLATFORMS as readonly string[]).includes(platform)) return res.status(400).json({ success: false, message: 'Please choose a platform.' });
+    if (!storeName) return res.status(400).json({ success: false, message: 'Store name is required.' });
+    if (!storeUrl) return res.status(400).json({ success: false, message: 'Please enter a valid store URL, for example https://mystore.com.' });
+
+    const user = await User.findById((req as any).user.userId);
+    if (!user) return res.status(404).json({ success: false, message: 'User not found.' });
+    if (user.storeRequests.length >= MAX_STORE_REQUESTS) return res.status(400).json({ success: false, message: `You can save up to ${MAX_STORE_REQUESTS} stores. Remove one first.` });
+    if (user.storeRequests.some((s: any) => s.platform === platform && s.storeUrl.toLowerCase() === storeUrl.toLowerCase())) {
+      return res.status(409).json({ success: false, message: 'This store is already saved.' });
+    }
+    user.storeRequests.push({ platform, storeName, storeUrl, status: 'Pending setup' } as any);
+    await user.save();
+    res.json({ success: true, message: 'Store saved. Our team will contact you to finish the integration.', stores: user.storeRequests.map(serializeStore) });
+  } catch (error) { next(error); }
+};
+
+export const deleteStore = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const user = await User.findById((req as any).user.userId);
+    if (!user) return res.status(404).json({ success: false, message: 'User not found.' });
+    user.storeRequests = user.storeRequests.filter((s: any) => String(s._id) !== req.params.storeId) as any;
+    await user.save();
+    res.json({ success: true, message: 'Store removed.', stores: user.storeRequests.map(serializeStore) });
   } catch (error) { next(error); }
 };
 
@@ -348,10 +609,17 @@ export const deleteSavedQuote = async (req: Request, res: Response, next: NextFu
 // ── Update full profile (incl. company + address) ───────────────────────────
 export const updateFullProfile = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const { firstName, lastName, phone, company, address } = req.body;
+    const { firstName, lastName, phone, company, address, invoicingEmail } = req.body;
+    const invoicing = invoicingEmail === undefined ? undefined : asString(invoicingEmail, 254).toLowerCase();
+    if (invoicing && !isSingleEmail(invoicing)) return res.status(400).json({ success: false, message: 'Enter a valid invoicing email.' });
+    // Plain strings only, so objects like {"$ne":""} never reach the update.
+    const addr = address && typeof address === 'object' ? {
+      street: asString(address.street, 200), street2: asString(address.street2, 200), city: asString(address.city, 100),
+      province: asString(address.province, 50), postalCode: asString(address.postalCode, 20), country: asString(address.country, 2) || 'CA',
+    } : undefined;
     const user = await User.findByIdAndUpdate(
       (req as any).user.userId,
-      { firstName, lastName, phone, company, address },
+      { firstName, lastName, phone, company: typeof company === 'string' ? company.trim().slice(0, 120) : undefined, address: addr, invoicingEmail: invoicing },
       { new: true, runValidators: true }
     );
     res.json({ success: true, message: 'Profile updated.', user });

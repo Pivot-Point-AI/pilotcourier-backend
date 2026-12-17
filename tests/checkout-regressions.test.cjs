@@ -156,14 +156,14 @@ test('signed-in requests with malformed shipment IDs get 400 on every customer r
    const r=await fetch(base+path,{method,headers:auth,body});assert.equal(r.status,400,method+' '+path);assert.doesNotMatch(JSON.stringify(await r.json()),/Cast to ObjectId|stack/,path)}
  }finally{await new Promise(resolve=>server.close(resolve))}
 });
-function historyQuery(){const calls={};stub(Shipment,'countDocuments',async()=>0);stub(Shipment,'find',q=>{calls.query=q;const chain={sort(s){calls.sort=s;return chain},skip(){return chain},limit(){return chain},lean:async()=>[]};return chain});return calls}
+function historyQuery(){const calls={};stub(Shipment,'countDocuments',async()=>0);stub(Shipment,'distinct',async()=>[]);stub(Shipment,'find',q=>{calls.query=q;const chain={select(){return chain},sort(s){calls.sort=s;return chain},skip(){return chain},limit(){return chain},lean:async()=>[]};return chain});return calls}
 test('shipment history applies Include Cancelled and every sort order on the server',async()=>{
  let c=historyQuery();assert.equal((await invoke(controller.getMyShipments,{query:{excludeStatus:'cancelled'}})).status,200);assert.deepEqual(c.query.status,{$ne:'cancelled'});assert.deepEqual(c.sort,{createdAt:-1});
  c=historyQuery();await invoke(controller.getMyShipments,{query:{sortBy:'createdAt_asc'}});assert.deepEqual(c.sort,{createdAt:1});assert.equal(c.query.status,undefined);
  c=historyQuery();await invoke(controller.getMyShipments,{query:{sortBy:'amount_desc'}});assert.deepEqual(c.sort,{'payment.amount':-1,createdAt:-1});
- c=historyQuery();await invoke(controller.getMyShipments,{query:{sortBy:'amount_asc',status:'cancelled',excludeStatus:'cancelled'}});assert.deepEqual(c.sort,{'payment.amount':1,createdAt:-1});assert.equal(c.query.status,'cancelled');
+ c=historyQuery();await invoke(controller.getMyShipments,{query:{sortBy:'amount_asc',status:'cancelled',excludeStatus:'cancelled'}});assert.deepEqual(c.sort,{'payment.amount':1,createdAt:-1});assert.deepEqual(c.query.$and,[{status:{$in:['cancelled']}}]);assert.equal(c.query.status,undefined);
  c=historyQuery();await invoke(controller.getMyShipments,{query:{sortBy:'password',status:{$ne:'x'}}});assert.deepEqual(c.sort,{createdAt:-1});assert.equal(c.query.status,undefined);
- const page=fs.readFileSync('../frontend/src/app/account/shipments/page.tsx','utf8');assert.match(page,/\n\s+sortBy,\r?\n/);assert.doesNotMatch(page,/list\].sort\(/);
+ const page=fs.readFileSync('../frontend/src/app/account/shipments/page.tsx','utf8');assert.match(page,/sortBy: f\.sortBy, sortDir: f\.sortDir/);assert.doesNotMatch(page,/list\].sort\(/);
 });
 test('recipient confirmation e-mail follows the booking choice',async()=>{
  let sent;stub(carrier,'createShipment',async p=>{sent=p;return{order_id:1,documents:[]}});
