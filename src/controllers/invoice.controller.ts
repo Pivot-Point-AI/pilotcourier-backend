@@ -4,6 +4,7 @@ import mongoose from 'mongoose';
 import Shipment from '../models/Shipment';
 import { ownedShipment, requestError } from '../utils/shipment-access';
 import { asString, clampInt } from '../utils/sanitize';
+import { drawInvoice } from '../utils/invoice-pdf';
 
 /** The invoice number shown to the customer. Same formula the PDF has always used, so numbers never change. */
 export const invoiceNumberOf = (shipment: { _id: any; netparcelOrderId?: number | null }): string =>
@@ -119,27 +120,14 @@ export const downloadInvoice = async (req: Request, res: Response, next: NextFun
     const shipment = await ownedShipment(req, req.params.id);
     if (!['completed', 'refunded'].includes(shipment.payment.status)) throw requestError(409, 'Invoice is available after payment.');
     const invoiceNumber = invoiceNumberOf(shipment);
-    const doc = new PDFDocument({ margin: 50, info: { Title: `Invoice ${invoiceNumber}`, Author: 'Pilot Courier' } });
+    const doc = new PDFDocument({ size: 'LETTER', margin: 50, info: { Title: `Invoice ${invoiceNumber}`, Author: 'Pilot Courier' } });
     const chunks: Buffer[] = [];
     const finished = new Promise<Buffer>((resolve, reject) => {
       doc.on('data', chunk => chunks.push(chunk));
       doc.on('end', () => resolve(Buffer.concat(chunks)));
       doc.on('error', reject);
     });
-    doc.fontSize(22).text('Pilot Courier');
-    doc.fontSize(16).text(`Invoice ${invoiceNumber}`).moveDown();
-    doc.fontSize(10).text(`Shipment: ${shipment.shipmentNumber}`);
-    doc.text(`Date: ${(shipment.payment.paidAt || shipment.createdAt).toISOString().slice(0, 10)}`);
-    doc.text(`Payment status: ${shipment.payment.status}`).moveDown();
-    for (const [label, address] of [['Shipper', shipment.shipper], ['Recipient', shipment.recipient]] as const) {
-      doc.font('Helvetica-Bold').text(label).font('Helvetica');
-      doc.text([address.name, address.company, address.street, address.street2,
-        `${address.city}, ${address.province} ${address.postalCode}`, address.country].filter(Boolean).join('\n')).moveDown();
-    }
-    doc.text(`Service: ${shipment.selectedRate.serviceName}`);
-    doc.text(`Packages: ${shipment.parcels.length}`).moveDown();
-    doc.font('Helvetica-Bold').fontSize(14).text(`Total charged: ${shipment.payment.currency} ${shipment.payment.amount.toFixed(2)}`);
-    doc.font('Helvetica').fontSize(9).moveDown().text('Tax and surcharge breakdown is not separately itemized in this invoice.');
+    drawInvoice(doc, shipment, invoiceNumber);
     doc.end();
     const pdf = await finished;
     res.json({ success: true, invoiceNumber, invoice: `data:application/pdf;base64,${pdf.toString('base64')}` });
