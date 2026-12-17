@@ -7,6 +7,7 @@ import emailService from '../services/email.service';
 import logger from '../utils/logger';
 import { jwtSecret } from '../config/env';
 import { asString, isSingleEmail } from '../utils/sanitize';
+import { serializeSettings, parseSettingsInput } from '../utils/user-settings';
 
 
 
@@ -101,6 +102,7 @@ export const login = async (req: Request, res: Response, next: NextFunction) => 
         email: user.email,
         phone: user.phone,
         role: user.role,
+        settings: serializeSettings(user),
       },
     });
   } catch (error) {
@@ -184,6 +186,7 @@ export const getMe = async (req: Request, res: Response, next: NextFunction) => 
         phone: user.phone,
         role: user.role,
         savedAddresses: user.savedAddresses,
+        settings: serializeSettings(user),
       },
     });
   } catch (error) {
@@ -352,5 +355,29 @@ export const updateFullProfile = async (req: Request, res: Response, next: NextF
       { new: true, runValidators: true }
     );
     res.json({ success: true, message: 'Profile updated.', user });
+  } catch (error) { next(error); }
+};
+
+// ── System Settings (netParcel "Settings" page) ──────────────────────────────
+export const getSettings = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const user = await User.findById((req as any).user.userId);
+    if (!user) return res.status(404).json({ success: false, message: 'User not found.' });
+    res.json({ success: true, settings: serializeSettings(user) });
+  } catch (error) { next(error); }
+};
+
+export const updateSettings = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const input = parseSettingsInput(req.body);
+    if (!input) return res.status(400).json({ success: false, message: 'One of the settings has an invalid value.' });
+
+    // Only whitelisted keys are written, one by one, so nothing else on the account can be touched from here.
+    const $set: Record<string, any> = { settingsSavedAt: new Date() };
+    for (const [key, value] of Object.entries(input)) $set[`settings.${key}`] = value;
+
+    const user = await User.findByIdAndUpdate((req as any).user.userId, { $set }, { new: true, runValidators: true });
+    if (!user) return res.status(404).json({ success: false, message: 'User not found.' });
+    res.json({ success: true, message: 'Settings saved.', settings: serializeSettings(user) });
   } catch (error) { next(error); }
 };

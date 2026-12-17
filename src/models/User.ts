@@ -73,6 +73,19 @@ export interface IUser extends Document {
   savedPackages: ISavedPackage[];
   savedProducts: ISavedProduct[];
   tickets: ITicket[];
+  /** System Settings page. No defaults here on purpose: see utils/user-settings.ts. */
+  settings?: {
+    language?: 'en' | 'fr';
+    showSteps?: boolean;
+    defaultPage?: 'quote' | 'booking';
+    notifyRecipient?: boolean;
+    unit?: 'metric' | 'imperial';
+    labelSize?: '4x6' | 'letter';
+    shopifyDutiesTaxes?: boolean;
+    addressValidation?: boolean;
+    showRetailPrices?: boolean;
+  };
+  settingsSavedAt?: Date;
   resetPasswordToken?: string;
   resetPasswordExpires?: Date;
   createdAt: Date;
@@ -157,6 +170,18 @@ const UserSchema = new Schema<IUser>(
     savedPackages: [SavedPackageSchema],
     savedProducts: [SavedProductSchema],
     tickets: [TicketSchema],
+    settings: {
+      language: { type: String, enum: ['en', 'fr'] },
+      showSteps: { type: Boolean },
+      defaultPage: { type: String, enum: ['quote', 'booking'] },
+      notifyRecipient: { type: Boolean },
+      unit: { type: String, enum: ['metric', 'imperial'] },
+      labelSize: { type: String, enum: ['4x6', 'letter'] },
+      shopifyDutiesTaxes: { type: Boolean },
+      addressValidation: { type: Boolean },
+      showRetailPrices: { type: Boolean },
+    },
+    settingsSavedAt: { type: Date },
     resetPasswordToken: { type: String, select: false },
     resetPasswordExpires: { type: Date, select: false },
   },

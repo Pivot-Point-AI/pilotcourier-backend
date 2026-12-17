@@ -16,6 +16,7 @@ import {
   getProducts, addProduct, deleteProduct,
   getTickets, createTicket,
   getSavedQuotes, deleteSavedQuote,
+  getSettings, updateSettings,
 } from '../controllers/auth.controller';
 import {
   getRates, bookShipment, bookGuestShipment, confirmPayment, claimShipment, trackShipment, cancelShipment,
@@ -106,6 +107,8 @@ router.post('/auth/forgot-password', resetIpLimiter, resetAccountLimiter, forgot
 router.post('/auth/reset-password', resetIpLimiter, resetPassword);
 router.get('/auth/me', authenticate, getMe);
 router.patch('/auth/profile', authenticate, updateProfile);
+router.get('/auth/settings', authenticate, getSettings);
+router.put('/auth/settings', authenticate, updateSettings);
 router.patch('/auth/profile/full', authenticate, updateFullProfile);
 router.post('/auth/addresses', authenticate, addSavedAddress);
 router.delete('/auth/addresses/:addressId', authenticate, deleteSavedAddress);
