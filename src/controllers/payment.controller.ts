@@ -10,7 +10,7 @@ import logger from '../utils/logger';
 import { paypalBase, paypalHeaders } from '../services/paypal';
 import { ownOrigin, intentBelongsToThisSite, refundOrphanIntent } from '../services/refund.service';
 
-async function reserveMethod(shipment: any, method: 'stripe' | 'paypal') {
+export async function reserveMethod(shipment: any, method: 'stripe' | 'paypal') {
   requirePayable(shipment);
   const reserved = await Shipment.findOneAndUpdate({ _id: shipment._id, status: 'pending_payment',
     'payment.status': 'pending', $or: [{ 'payment.method': { $exists: false } }, { 'payment.method': method }],

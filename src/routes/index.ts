@@ -30,6 +30,7 @@ import {
 import { getPublicConfig } from '../controllers/config.controller';
 import { createStripeIntent, stripeWebhook, createPayPalOrder, capturePayPalOrder } from '../controllers/payment.controller';
 import { getPaymentHistory } from '../controllers/payment-history.controller';
+import { requireSavedCards, getSavedCardsConfig, createCardSetup, getSavedCards, setDefaultCard, removeCard, paySavedCard } from '../controllers/saved-cards.controller';
 import {
   getAllShipments, getDashboardStats, updateShipmentStatus, overridePrice, getAllUsers, getNewsletterSubscribers,
   getUnclaimedShipments, releaseGuestLabel, retryLabel, refundCancelledShipment, getAuditLog,
@@ -192,6 +193,24 @@ router.post('/payments/stripe/webhook', stripeWebhook);
 router.get('/payments/history', authenticate, getPaymentHistory);
 router.post('/payments/paypal/order', optionalAuth, paymentAttemptLimiter, createPayPalOrder);
 router.post('/payments/paypal/capture', optionalAuth, paymentAttemptLimiter, capturePayPalOrder);
+
+// Saved cards: every route except /config answers 404 unless SAVED_CARDS_ENABLED=true. Card data stays with Stripe.
+const cardSetupLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, max: 10, standardHeaders: true, legacyHeaders: false,
+  keyGenerator: (req: any) => `cards:${req.user?.userId || req.ip}`,
+  message: tooMany('Too many attempts to add a card. Please wait a few minutes and try again.'),
+});
+const cardManageLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, max: 60, standardHeaders: true, legacyHeaders: false,
+  keyGenerator: (req: any) => `cardsm:${req.user?.userId || req.ip}`,
+  message: tooMany('Too many requests. Please wait a few minutes and try again.'),
+});
+router.get('/payments/cards/config', getSavedCardsConfig);
+router.post('/payments/cards/setup', authenticate, requireSavedCards, cardSetupLimiter, createCardSetup);
+router.get('/payments/cards', authenticate, requireSavedCards, cardManageLimiter, getSavedCards);
+router.post('/payments/cards/:paymentMethodId/default', authenticate, requireSavedCards, cardManageLimiter, setDefaultCard);
+router.delete('/payments/cards/:paymentMethodId', authenticate, requireSavedCards, cardManageLimiter, removeCard);
+router.post('/payments/stripe/pay-saved', authenticate, requireSavedCards, paymentAttemptLimiter, paySavedCard);
 
 // ── Admin ─────────────────────────────────────────────────────────────────────
 // Every change an admin makes, and every refused attempt, is recorded (see AdminAudit).

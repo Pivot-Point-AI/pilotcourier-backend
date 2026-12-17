@@ -116,6 +116,8 @@ export interface IUser extends Document {
     skipPayment?: boolean;
   };
   settingsSavedAt?: Date;
+  /** Stripe Customer for saved cards (only created when SAVED_CARDS_ENABLED). Never accepted from a client. */
+  stripeCustomerId?: string;
   resetPasswordToken?: string;
   resetPasswordExpires?: Date;
   createdAt: Date;
@@ -231,6 +233,7 @@ const UserSchema = new Schema<IUser>(
       skipPayment: { type: Boolean },
     },
     settingsSavedAt: { type: Date },
+    stripeCustomerId: { type: String, select: false },
     resetPasswordToken: { type: String, select: false },
     resetPasswordExpires: { type: Date, select: false },
   },
