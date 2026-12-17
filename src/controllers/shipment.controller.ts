@@ -55,7 +55,15 @@ export const generateLabelForShipment = async (shipment: IShipment): Promise<boo
     }
     const pd = shipment.pickupDetails;
     const ss = shipment.specialServices || {};
-    const shipDate = pd?.pickupDate || new Date().toISOString().split('T')[0];
+    // The date saved at booking can be days old when staff retry a label, and netParcel refuses a ship date in the
+    // past ("Ship Date cannot be in the past") after the customer has already paid. Use today's date instead and keep
+    // a note of the change. A date that is still today or later is sent exactly as booked.
+    const shipDate = labelShipDate(pd?.pickupDate);
+    if (pd?.pickupDate !== shipDate) {
+      shipment.statusHistory.push({ status: shipment.status, timestamp: new Date(),
+        note: pd?.pickupDate ? `Ship date moved from ${pd.pickupDate} to ${shipDate} because the booked date had passed.` : `No ship date was saved; ${shipDate} was used.` } as any);
+      if (pd && pd.pickupDate) pd.pickupDate = shipDate;
+    }
 
     const pickupBlock = pd?.method === 'schedule_pickup' ? {
       location: pd.location || 'Front Door',
@@ -239,6 +247,15 @@ const CA_POSTAL_PROVINCES: Record<string, string[]> = {
 // A future pickup is priced differently (e.g. UPS pickup charge), so the pickup date is sent as the ship date,
 // as netParcel's Rate & Ship form does. Malformed or past dates are left out and netParcel prices for today.
 const todayInToronto = (): string => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Toronto' }).format(new Date());
+// The ship date sent when the label is booked. Today or later is kept as booked; anything else (missing, malformed or
+// already past) becomes today in Toronto, and a Sunday becomes Monday because carriers do not collect or accept on Sundays.
+export const labelShipDate = (booked: unknown, now: Date = new Date()): string => {
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Toronto' }).format(now);
+  if (typeof booked === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(booked) && !Number.isNaN(Date.parse(booked)) && booked >= today) return booked;
+  const d = new Date(`${today}T12:00:00Z`);
+  if (d.getUTCDay() === 0) d.setUTCDate(d.getUTCDate() + 1);
+  return d.toISOString().slice(0, 10);
+};
 export const rateShipDate = (date: unknown): string | undefined =>
   typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date) && !Number.isNaN(Date.parse(date)) && date >= todayInToronto()
     ? date

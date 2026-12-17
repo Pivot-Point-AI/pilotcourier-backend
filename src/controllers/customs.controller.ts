@@ -6,7 +6,11 @@ export const approveCustoms = async (req: Request, res: Response, next: NextFunc
   try {
     if (!/^[a-f\d]{24}$/i.test(req.params.id)) throw requestError(400, 'Invalid shipment.');
     const shipment = await Shipment.findById(req.params.id);
-    if (!shipment?.customsReview?.required || !shipment.customsInvoice?.products.length) throw requestError(409, 'This shipment has no products awaiting review.');
+    // Open for review, or a paid order whose label the carrier rejected (older bookings were made before customs review
+    // existed, so they carry codes such as 9999.99 and were never flagged). Staff can correct those codes here too.
+    const reviewOpen = !!shipment?.customsReview?.required;
+    const rejectedLabel = shipment?.status === 'label_pending' && shipment.labelFailure === 'rejected' && shipment.payment?.status === 'completed';
+    if (!shipment || (!reviewOpen && !rejectedLabel) || !shipment.customsInvoice?.products.length) throw requestError(409, 'This shipment has no products awaiting review.');
     const codes = req.body.codes;
     if (!Array.isArray(codes) || codes.length !== shipment.customsInvoice.products.length) throw requestError(400, 'Confirm a code for every product.');
     const normalized = codes.map(normalizeHsCode);
