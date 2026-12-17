@@ -385,3 +385,40 @@ test('PayPal refund uses the bound capture, original currency and idempotency ke
  assert.equal(sent.config.headers['PayPal-Request-Id'],`refund-${id}-2500`);
  assert.equal(s.payment.refundedAmount,25);
 });
+// Same-day cancellation, full amount owed, no label or carrier order ever produced: refunded automatically.
+function paidNoLabel(extra={}){const s=document();s.status='label_pending';s.payment.status='completed';s.payment.method='stripe';s.createdAt=new Date();Object.assign(s,extra);stub(s,'save',async()=>s);stub(Shipment,'findById',async()=>s);return s;}
+function autoRefundHarness(){const mail=require('../dist/services/email.service').default;const calls={refunds:[],alerts:[],released:[]};
+ stub(mail,'sendCancellationConfirmation',async()=>{});stub(mail,'sendOpsAlert',async(subject)=>{calls.alerts.push(subject)});
+ stub(Shipment,'findOneAndUpdate',async()=>{const c=document();c.status='cancelled';c.payment.status='completed';c.payment.method='stripe';c.cancellation={requestedAt:new Date(),reason:'x',refundAmount:600};stub(c,'save',async()=>c);calls.claimed=c;return c});
+ stub(Shipment,'updateOne',async(f,u)=>{calls.released.push(u);return {}});
+ return calls;}
+test('same-day cancel with no label produced refunds the full amount automatically',async()=>{
+ const calls=autoRefundHarness();stub(payment.stripe.refunds,'create',async(p)=>{calls.refunds.push(p);return {id:'re_auto',amount:p.amount}});
+ const s=paidNoLabel();const r=await invoke(controller.cancelShipment);
+ assert.equal(r.status,200);assert.equal(s.status,'cancelled');assert.equal(r.data.refundAmount,600);assert.equal(r.data.refundedNow,true);
+ assert.equal(calls.refunds.length,1);assert.equal(calls.refunds[0].payment_intent,'pi_test');assert.equal(calls.claimed.payment.refundId,'re_auto');assert.equal(calls.alerts.length,0);
+});
+test('automatic refund is not used when a label, tracking number or carrier order exists',async()=>{
+ for(const extra of [{trackingNumber:'1Z999'},{netparcelOrderId:42},{labelFailure:'uncertain'}]){
+  const calls=autoRefundHarness();stub(payment.stripe.refunds,'create',async(p)=>{calls.refunds.push(p);return {id:'re_x'}});
+  stub(carrier,'getOrder',async()=>({total_price:400}));stub(carrier,'cancelShipment',async()=>({shipment:{status:'CANCELLED',order_id:42}}));
+  paidNoLabel(extra);const r=await invoke(controller.cancelShipment,{user:{userId:owner,role:'admin'}});
+  assert.equal(r.status,200,JSON.stringify(extra));assert.equal(r.data.refundedNow,false,JSON.stringify(extra));assert.equal(calls.refunds.length,0,JSON.stringify(extra));
+ }
+});
+test('automatic refund is not used after the booking day or when switched off',async()=>{
+ let calls=autoRefundHarness();stub(payment.stripe.refunds,'create',async(p)=>{calls.refunds.push(p);return {id:'re_x'}});
+ paidNoLabel({createdAt:new Date(Date.now()-3*86_400_000)});let r=await invoke(controller.cancelShipment);
+ assert.equal(r.data.refundNeedsReview,true);assert.equal(r.data.refundedNow,false);assert.equal(calls.refunds.length,0);
+ process.env.AUTO_REFUND_UNUSED_SAME_DAY='false';
+ try{paidNoLabel();r=await invoke(controller.cancelShipment);assert.equal(r.data.refundedNow,false);assert.equal(calls.refunds.length,0);}finally{delete process.env.AUTO_REFUND_UNUSED_SAME_DAY;}
+});
+test('when the provider refuses an automatic refund, the booking stays cancelled, the claim is freed and staff are alerted',async()=>{
+ const calls=autoRefundHarness();stub(payment.stripe.refunds,'create',async()=>{throw new Error('provider down')});
+ const s=paidNoLabel();const r=await invoke(controller.cancelShipment);
+ assert.equal(r.status,200);assert.equal(s.status,'cancelled');assert.equal(r.data.refundedNow,false);
+ assert.equal(calls.released.length,1);assert.deepEqual(calls.released[0],{$unset:{'payment.refundId':''}});assert.equal(calls.alerts.length,1);
+});
+test('the Terms describe the automatic same-day refund',()=>{
+ const t=fs.readFileSync('../frontend/src/app/terms/page.tsx','utf8');assert.match(t,/paid automatically when you cancel/);assert.doesNotMatch(t,/All refunds are reviewed and processed manually/);
+});

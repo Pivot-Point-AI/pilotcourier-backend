@@ -18,7 +18,7 @@ import {
   hashToken, newToken, normalizeEmail, readToken,
 } from '../utils/guest';
 import { stripe, checkStripeIntent, settlePayment } from '../services/payment.service';
-import { closePaymentIntent } from '../services/refund.service';
+import { closePaymentIntent, isAutoRefundableCancellation, autoRefundCancelledShipment } from '../services/refund.service';
 import { isPostalFormatValid } from '../utils/postal';
 import { decideCancellation, torontoInstant } from '../utils/cancellation-policy';
 import { asString, escapeRegex, clampInt } from '../utils/sanitize';
@@ -1124,6 +1124,16 @@ export const cancelShipment = async (req: Request, res: Response, next: NextFunc
 
     await shipment.save();
 
+    // Same day, no label ever produced: nothing could have been used, so the full refund is paid now.
+    let refundedNow = false;
+    if (isAutoRefundableCancellation(shipment, decision)) {
+      refundedNow = (await autoRefundCancelledShipment(shipment._id, refundAmount)) === 'refunded';
+      if (!refundedNow) {
+        try { await emailService.sendOpsAlert(`Automatic refund failed for ${shipment.shipmentNumber}`, [`Refund ${refundAmount.toFixed(2)} ${shipment.payment.currency} by hand with the Refund button in Admin.`]); }
+        catch (error) { logger.warn('Refund alert email failed', error); }
+      }
+    }
+
     let contactEmail = shipment.guestEmail || '';
     if (shipment.userId) contactEmail = (await User.findById(shipment.userId).select('email'))?.email || contactEmail;
     if (contactEmail) {
@@ -1131,7 +1141,7 @@ export const cancelShipment = async (req: Request, res: Response, next: NextFunc
       catch (error) { logger.warn('Cancellation email failed', error); }
     }
 
-    res.json({ success: true, message: 'Shipment cancelled.', refundAmount, refundNote, refundNeedsReview: decision.needsReview });
+    res.json({ success: true, message: 'Shipment cancelled.', refundAmount, refundNote, refundNeedsReview: decision.needsReview, refundedNow });
   } catch (error) {
     next(error);
   }

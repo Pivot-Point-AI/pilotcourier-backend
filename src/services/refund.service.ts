@@ -1,6 +1,6 @@
 import Stripe from 'stripe';
 import axios from 'axios';
-import { IShipment } from '../models/Shipment';
+import Shipment, { IShipment } from '../models/Shipment';
 import { stripe, toMinorUnits, paypalAmount } from './payment.service';
 import { paypalBase, paypalHeaders } from './paypal';
 import logger from '../utils/logger';
@@ -107,4 +107,40 @@ export async function refundOrphanIntent(pi: Stripe.PaymentIntent, why: string):
   const refund = await refundStripeIntent(pi.id, undefined, pi.currency, `orphan-${pi.id}`, why);
   logger.error(`Refunded payment ${pi.id} (${(pi.amount / 100).toFixed(2)} ${pi.currency.toUpperCase()}) because ${why}.`);
   return refund;
+}
+
+/**
+ * A same-day cancellation owed in full, where the carrier never produced a label or order (no tracking number, no
+ * carrier order, no uncertain carrier answer), is refunded without waiting for staff: there is no label that could
+ * have been used. Anything else stays with staff. Set AUTO_REFUND_UNUSED_SAME_DAY=false to switch this off.
+ */
+export function isAutoRefundableCancellation(shipment: IShipment, decision: { refundAmount: number; needsReview: boolean }): boolean {
+  return process.env.AUTO_REFUND_UNUSED_SAME_DAY !== 'false'
+    && shipment.payment.status === 'completed' && !shipment.payment.refundId
+    && !decision.needsReview && decision.refundAmount > 0
+    && !shipment.trackingNumber && !shipment.netparcelOrderId && shipment.labelFailure !== 'uncertain';
+}
+
+/** Refunds a just-cancelled shipment the way staff would. Never throws: on any failure staff are left to do it by hand. */
+export async function autoRefundCancelledShipment(shipmentId: unknown, amount: number): Promise<'refunded' | 'failed'> {
+  const claimed = await Shipment.findOneAndUpdate(
+    { _id: shipmentId, status: 'cancelled', 'payment.status': 'completed', 'payment.refundId': { $exists: false } },
+    { $set: { 'payment.refundId': 'in-progress' } }, { new: true });
+  if (!claimed) return 'failed';
+  try {
+    await refundShipmentPayment(claimed, amount, `Automatic refund: cancelled the day it was booked, no label produced (${claimed.shipmentNumber})`);
+    if (claimed.cancellation) {
+      claimed.cancellation.processedAt = new Date();
+      claimed.cancellation.needsReview = false;
+      claimed.cancellation.notes = `${claimed.cancellation.notes || ''} Refunded automatically: no label or carrier order existed.`.trim();
+    }
+    claimed.statusHistory.push({ status: claimed.status, timestamp: new Date(),
+      note: `Refund of ${amount.toFixed(2)} ${claimed.payment.currency} paid automatically (same-day cancellation, no label)` });
+    await claimed.save();
+    return 'refunded';
+  } catch (error: any) {
+    await Shipment.updateOne({ _id: shipmentId, 'payment.refundId': 'in-progress' }, { $unset: { 'payment.refundId': '' } });
+    logger.error(`Automatic refund failed for shipment ${shipmentId}: ${error?.message || error}`);
+    return 'failed';
+  }
 }

@@ -12,6 +12,17 @@ import { refundShipmentPayment } from '../services/refund.service';
 const SHIPMENT_STATUSES = ['quote', 'pending_payment', 'paid', 'label_pending', 'label_generated', 'pickup_scheduled',
   'in_transit', 'out_for_delivery', 'delivered', 'cancelled', 'refund_requested', 'refunded'];
 
+// Shipments that wait for a person: a paid booking whose label is not made, a customs review not yet
+// confirmed, or a cancelled paid booking that has not been refunded.
+const NEEDS_ACTION: any = {
+  'payment.status': 'completed',
+  $or: [
+    { status: 'label_pending' },
+    { status: { $ne: 'cancelled' }, 'customsReview.required': true, 'customsReview.approvedAt': { $exists: false } },
+    { status: 'cancelled', 'payment.refundId': null },
+  ],
+};
+
 // GET /api/admin/shipments
 export const getAllShipments = async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -22,16 +33,19 @@ export const getAllShipments = async (req: Request, res: Response, next: NextFun
 
     const query: any = {};
     if (typeof status === 'string' && status && status !== 'all') query.status = status;
+    const and: any[] = [];
+    if (req.query.needsAction === '1') and.push(NEEDS_ACTION);
     if (searchText) {
       const pattern = escapeRegex(searchText);
-      query.$or = [
+      and.push({ $or: [
         { shipmentNumber: { $regex: pattern, $options: 'i' } },
         { trackingNumber: { $regex: pattern, $options: 'i' } },
         { guestEmail: { $regex: pattern, $options: 'i' } },
         { 'shipper.name': { $regex: pattern, $options: 'i' } },
         { 'recipient.name': { $regex: pattern, $options: 'i' } },
-      ];
+      ] });
     }
+    if (and.length) query.$and = and;
 
     const shipments = await Shipment.find(query)
       .populate('userId', 'firstName lastName email phone')
@@ -65,6 +79,7 @@ export const getDashboardStats = async (_req: Request, res: Response, next: Next
       activeShipments,
       totalUsers,
       statusBreakdown,
+      needsAction,
     ] = await Promise.all([
       Shipment.countDocuments(),
       Shipment.countDocuments({ createdAt: { $gte: today } }),
@@ -76,6 +91,7 @@ export const getDashboardStats = async (_req: Request, res: Response, next: Next
       Shipment.countDocuments({ status: { $in: ['paid', 'label_generated', 'pickup_scheduled', 'in_transit', 'out_for_delivery'] } }),
       User.countDocuments({ role: 'customer' }),
       Shipment.aggregate([{ $group: { _id: '$status', count: { $sum: 1 } } }]),
+      Shipment.countDocuments(NEEDS_ACTION),
     ]);
 
     res.json({
@@ -87,6 +103,7 @@ export const getDashboardStats = async (_req: Request, res: Response, next: Next
         revenueByCurrency: totalRevenue.map((r: any) => ({ currency: r._id, total: Math.round(r.total * 100) / 100 })),
         activeShipments,
         totalUsers,
+        needsAction,
         statusBreakdown: statusBreakdown.reduce((acc: any, item) => {
           acc[item._id] = item.count;
           return acc;
