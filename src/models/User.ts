@@ -133,7 +133,7 @@ const AddressSchema = new Schema({
   street2: { type: String, trim: true },
   city: { type: String, required: true, trim: true },
   province: { type: String, trim: true },
-  postalCode: { type: String, required: true, trim: true },
+  postalCode: { type: String, trim: true }, // optional, as in netParcel's contact form
   country: { type: String, required: true, default: 'CA', trim: true },
   phone: { type: String, trim: true },
   email: { type: String, trim: true, lowercase: true },

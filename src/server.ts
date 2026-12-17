@@ -58,7 +58,10 @@ app.use('/api/', limiter);
 app.post('/api/payments/stripe/webhook', express.raw({ type: 'application/json' }));
 
 // ── Body Parsing ─────────────────────────────────────────────────────────────
-app.use(express.json({ limit: '1mb' }));
+// The 1 MB limit stays everywhere except the ticket document upload, which parses its own (larger) body after authentication.
+const defaultJson = express.json({ limit: '1mb' });
+const TICKET_UPLOAD_PATH = /^\/api\/auth\/tickets\/[a-f\d]{24}\/attachments\/?$/i;
+app.use((req, res, next) => (req.method === 'POST' && TICKET_UPLOAD_PATH.test(req.path) ? next() : defaultJson(req, res, next)));
 app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
 // ── Logging ──────────────────────────────────────────────────────────────────

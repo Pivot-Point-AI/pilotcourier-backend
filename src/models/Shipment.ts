@@ -76,6 +76,7 @@ export interface ICustomsProduct {
   quantity: number;
   description: string;
   hsCode?: string;
+  sku?: string;
   catalogueId?: string;
   material?: string;
   audience?: string;
@@ -164,6 +165,11 @@ export interface IShipment extends Document {
     amount: number;
     currency: string;
     paidAt?: Date;
+    // Display-only card data (brand, last 4, expiry) copied from Stripe after a confirmed payment. Never the full number or CVC.
+    cardBrand?: string;
+    cardLast4?: string;
+    cardExpMonth?: number;
+    cardExpYear?: number;
   };
   cancellation?: {
     requestedAt: Date;
@@ -264,6 +270,7 @@ const CustomsProductSchema = new Schema<ICustomsProduct>({
   quantity: { type: Number, required: true },
   description: { type: String, required: true },
   hsCode: { type: String },
+  sku: { type: String },
   catalogueId: String, material: String, audience: String, classificationSource: String,
   madeIn: { type: String, required: true },
   cusma: { type: Boolean, default: false },
@@ -343,6 +350,10 @@ const ShipmentSchema = new Schema<IShipment>(
       amount: { type: Number },
       currency: { type: String, default: 'CAD' },
       paidAt: { type: Date },
+      cardBrand: { type: String },
+      cardLast4: { type: String },
+      cardExpMonth: { type: Number },
+      cardExpYear: { type: Number },
     },
     cancellation: {
       requestedAt: { type: Date },

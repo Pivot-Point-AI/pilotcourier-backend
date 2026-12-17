@@ -49,6 +49,23 @@ export function checkPayPalCapture(order: any, shipment: IShipment): { ok: boole
     /^\d+(?:\.\d{1,2})?$/.test(capture.amount?.value || '') &&
     Number(capture.amount.value) === shipment.payment.amount };
 }
+// Copies only brand, last 4 digits and expiry (non-sensitive, shown on the account page) from the confirmed Stripe
+// payment. Any failure is swallowed: this must never affect a payment or a label.
+export async function recordCardDisplay(shipmentId: unknown, intentId: string): Promise<void> {
+  try {
+    const pi: any = await stripe.paymentIntents.retrieve(intentId, { expand: ['payment_method'] });
+    const card = pi?.payment_method && typeof pi.payment_method === 'object' ? pi.payment_method.card : null;
+    if (!card || !/^\d{4}$/.test(String(card.last4 || ''))) return;
+    const set: Record<string, unknown> = { 'payment.cardLast4': String(card.last4) };
+    if (typeof card.brand === 'string') set['payment.cardBrand'] = card.brand.slice(0, 20);
+    if (Number.isInteger(card.exp_month)) set['payment.cardExpMonth'] = card.exp_month;
+    if (Number.isInteger(card.exp_year)) set['payment.cardExpYear'] = card.exp_year;
+    await Shipment.updateOne({ _id: shipmentId }, { $set: set });
+  } catch (error) {
+    logger.warn('Card display details not stored', (error as Error)?.message);
+  }
+}
+
 // Claim completion once in MongoDB, shared by client confirmation and webhooks.
 // An uncertain carrier response is left for reconciliation, never blindly rebooked.
 export async function settlePayment(shipment: IShipment, method: 'stripe' | 'paypal', transactionId: string): Promise<IShipment> {
@@ -67,6 +84,8 @@ export async function settlePayment(shipment: IShipment, method: 'stripe' | 'pay
     if (current?.payment.status === 'completed' && current.payment.transactionId === transactionId) return current;
     throw requestError(409, 'Shipment payment state has changed.');
   }
+  // Display-only card details: best effort, never awaited, can never fail or delay the payment.
+  if (method === 'stripe') void recordCardDisplay(claimed._id, transactionId);
   const { generateLabelForShipment } = await import('../controllers/shipment.controller');
   const labelOk = await generateLabelForShipment(claimed);
   await claimed.save();

@@ -4,6 +4,7 @@ import User from '../models/User';
 import Shipment from '../models/Shipment';
 import Adjustment from '../models/Adjustment';
 import ContactMessage from '../models/ContactMessage';
+import { attachmentsByTicket } from './ticket-attachment.controller';
 import { asString, clampInt, escapeRegex } from '../utils/sanitize';
 import { requestError } from '../utils/shipment-access';
 import netparcelService from '../services/netparcel.service';
@@ -110,6 +111,8 @@ export const listTickets = async (req: Request, res: Response, next: NextFunctio
     ]);
     const counts: Record<string, number> = { open: 0, in_progress: 0, closed: 0 };
     byStatus.forEach((r: any) => { if (r._id in counts) counts[r._id] = r.n; });
+    const files = await attachmentsByTicket(Array.from(new Set(rows.map((r: any) => String(r.userId)))).map(id => new mongoose.Types.ObjectId(id)));
+    rows.forEach((r: any) => { r.ticket = { ...r.ticket, attachments: files.get(String(r.ticket._id)) || [] }; });
     res.json({ success: true, tickets: rows, counts, pagination: pages(page, limit, count[0]?.n || 0) });
   } catch (error) { next(error); }
 };

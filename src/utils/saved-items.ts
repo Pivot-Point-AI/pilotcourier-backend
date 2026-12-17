@@ -84,41 +84,45 @@ export function cleanAddress(input: any): Result<CleanAddress> {
   if (!country) return { error: 'Please choose a valid country.' };
 
   const name = str(b.name, 100);
+  const company = str(b.company, 100);
   const street = str(b.street, 120);
   const city = str(b.city, 80);
   let postalCode = str(b.postalCode, 20);
   const phone = str(b.phone, 30);
   const email = str(b.email, 254).toLowerCase();
 
-  if (!name) return { error: 'Contact name is required.' };
+  // Same required fields as netParcel's Add New Contact: Address Line 1, City, Country, Company, Contact Name and
+  // Phone. Email, Province / State and Zip / Postal code are optional.
   if (!street) return { error: 'Address line 1 is required.' };
   if (!city) return { error: 'City is required.' };
-  if (!postalCode) return { error: 'Zip / postal code is required.' };
+  if (!company) return { error: 'Company is required.' };
+  if (!name) return { error: 'Contact name is required.' };
+  if (!phone) return { error: 'Phone is required.' };
 
-  const rule = POSTAL[country];
-  if (rule) {
-    if (!rule.test(postalCode)) {
-      return { error: country === 'CA' ? 'Enter a valid Canadian postal code, e.g. M5V 2T6.' : 'Enter a valid US ZIP code, e.g. 90210 or 90210-1234.' };
+  if (postalCode) {
+    const rule = POSTAL[country];
+    if (rule) {
+      if (!rule.test(postalCode)) {
+        return { error: country === 'CA' ? 'Enter a valid Canadian postal code, e.g. M5V 2T6.' : 'Enter a valid US ZIP code, e.g. 90210 or 90210-1234.' };
+      }
+      if (country === 'CA') postalCode = postalCode.toUpperCase().replace(/[ -]/g, '').replace(/^(.{3})(.{3})$/, '$1 $2');
+    } else if (!/^[A-Za-z0-9][A-Za-z0-9 -]{1,18}$/.test(postalCode)) {
+      return { error: 'Enter a valid zip / postal code.' };
     }
-    if (country === 'CA') postalCode = postalCode.toUpperCase().replace(/[ -]/g, '').replace(/^(.{3})(.{3})$/, '$1 $2');
-  } else if (!/^[A-Za-z0-9][A-Za-z0-9 -]{1,18}$/.test(postalCode)) {
-    return { error: 'Enter a valid zip / postal code.' };
   }
 
   const provinceRaw = str(b.province, 60);
   const province = toProvince(country, provinceRaw);
-  if ((country === 'CA' || country === 'US') && !province) {
-    return { error: provinceRaw ? 'Choose a valid state / province for the selected country.' : 'State / province is required for Canada and the United States.' };
-  }
+  if (provinceRaw && !province) return { error: 'Choose a valid state / province for the selected country.' };
 
-  if (phone && (!/^[0-9+()\-.\s]+$/.test(phone) || phone.replace(/\D/g, '').length < 7)) {
+  if (!/^[0-9+()\-.\s]+$/.test(phone) || phone.replace(/\D/g, '').length < 7) {
     return { error: 'Enter a valid phone number (digits, spaces, + ( ) - only; at least 7 digits).' };
   }
   if (email && !isSingleEmail(email)) return { error: 'Enter a valid email address.' };
 
   return {
     value: {
-      name, company: str(b.company, 100), street, street2: str(b.street2, 120), city, province, postalCode, country,
+      name, company, street, street2: str(b.street2, 120), city, province, postalCode, country,
       phone, email, residential: bool(b.residential), isDefaultFrom: bool(b.isDefaultFrom), isDefaultTo: bool(b.isDefaultTo),
     },
   };

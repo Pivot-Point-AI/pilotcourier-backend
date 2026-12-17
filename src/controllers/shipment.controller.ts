@@ -23,6 +23,7 @@ import { isPostalFormatValid } from '../utils/postal';
 import { decideCancellation, torontoInstant } from '../utils/cancellation-policy';
 import { asString, escapeRegex, clampInt } from '../utils/sanitize';
 import Adjustment from '../models/Adjustment';
+import { labelBase64ForSize } from '../utils/label-size';
 
 // Books the shipment with netParcel and attaches the returned label/tracking
 // number to the shipment doc. Used both by confirmPayment (synchronous, client-
@@ -735,6 +736,12 @@ const createBooking = (guest: boolean) => async (req: Request, res: Response, ne
         product.quantity = quantity;
         product.unitPrice = Math.round(unitPrice * 100) / 100;
         product.totalPrice = Math.round(quantity * product.unitPrice * 100) / 100;
+        // Optional SKU / product code: trimmed, at most 50 characters of letters, digits, - _ and spaces.
+        const sku = typeof product.sku === 'string' ? product.sku.replace(/\s+/g, ' ').trim() : '';
+        if (sku && (sku.length > 50 || !/^[A-Za-z0-9_\- ]+$/.test(sku))) {
+          throw requestError(400, `Customs line ${index + 1}: the product code can have up to 50 letters, numbers, spaces, - or _.`);
+        }
+        if (sku) product.sku = sku; else delete product.sku;
       });
       customsInvoice.totalValue = Math.round(customsInvoice.products.reduce((sum: number, p: any) => sum + p.totalPrice, 0) * 100) / 100;
       for (const product of customsInvoice.products) {
@@ -978,9 +985,16 @@ export const downloadLabel = async (req: Request, res: Response, next: NextFunct
       return res.status(404).json({ success: false, message: 'Label not yet available for this shipment.' });
     }
 
+    // Preferred label size (download/print only): the stored carrier label is never altered.
+    let labelOut: string = shipment.labelBase64;
+    try {
+      const prefs = await User.findById(userId).select('settings.labelSize').lean();
+      labelOut = await labelBase64ForSize(shipment.labelBase64, (prefs as any)?.settings?.labelSize);
+    } catch { labelOut = shipment.labelBase64; }
+
     res.json({
       success: true,
-      label: `data:application/pdf;base64,${shipment.labelBase64}`,
+      label: `data:application/pdf;base64,${labelOut}`,
       trackingNumber: shipment.trackingNumber,
       shipmentNumber: shipment.shipmentNumber,
     });
@@ -1290,6 +1304,46 @@ export const getMyShipments = async (req: Request, res: Response, next: NextFunc
       pagination: { page, limit, total, pages: Math.ceil(total / limit) },
       filterOptions: { services },
     });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// ── GET /api/shipments/:id ───────────────────────────────────────────────────
+// One shipment of the signed-in customer, for the History & Tracking detail page. The query itself carries the
+// owner (userId), so another customer's shipment answers 404 exactly like a missing one. Label and customs PDFs
+// are never part of this response (they have their own gated endpoints), and nor are internal notes or carrier cost.
+export const getMyShipment = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { id } = req.params;
+    const userId = (req as any).user?.userId;
+    if (!userId) throw requestError(401, 'Authentication required.');
+    if (!/^[a-f\d]{24}$/i.test(id)) throw requestError(400, 'Invalid shipment ID.');
+
+    const shipment: any = await Shipment.findOne({ _id: id, userId: new mongoose.Types.ObjectId(userId) })
+      .select('-labelBase64 -documents -allRates -adminNotes -manualPriceOverride -weightAdjustmentAgreement -labelFailureMessage -customsReview '
+        + '-payment.stripeIntentId -payment.paypalOrderId -payment.transactionId -payment.refundId -guestEmail -guestPhone')
+      .lean();
+    if (!shipment) throw requestError(404, 'Shipment not found.');
+
+    // Status and time only: `note` holds internal text (e.g. "Provider payment verified", admin notes).
+    shipment.statusHistory = (shipment.statusHistory || []).map((e: any) => ({ status: e.status, timestamp: e.timestamp }));
+    if (shipment.cancellation) {
+      const c = shipment.cancellation;
+      shipment.cancellation = { requestedAt: c.requestedAt, reason: c.reason, refundAmount: c.refundAmount, processedAt: c.processedAt, needsReview: c.needsReview };
+    }
+
+    const adjustments: any[] = await Adjustment.find({ shipmentId: shipment._id, status: 'succeeded' }).sort({ createdAt: 1 }).lean();
+    if (adjustments.length) {
+      const extra = adjustments.reduce((t, a) => t + (typeof a.amount === 'number' ? a.amount : 0), 0);
+      shipment.billed = {
+        weight: adjustments[adjustments.length - 1].carrierWeight || undefined,
+        charge: Math.round(((shipment.payment?.amount || 0) + extra) * 100) / 100,
+        currency: shipment.payment?.currency,
+      };
+    }
+
+    res.json({ success: true, shipment });
   } catch (error) {
     next(error);
   }

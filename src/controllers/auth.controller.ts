@@ -3,6 +3,7 @@ import jwt from 'jsonwebtoken';
 import crypto from 'crypto';
 import User, { STORE_PLATFORMS, MAX_STORE_REQUESTS } from '../models/User';
 import SavedQuote from '../models/SavedQuote';
+import { attachmentsByTicket } from './ticket-attachment.controller';
 import emailService from '../services/email.service';
 import logger from '../utils/logger';
 import { jwtSecret } from '../config/env';
@@ -270,7 +271,7 @@ export const importSavedAddresses = async (req: Request, res: Response, next: Ne
   try {
     const user = await User.findById((req as any).user.userId);
     if (!user) return res.status(404).json({ success: false, message: 'User not found.' });
-    const { rows, errors } = importCsv(req.body?.csv, ADDRESS_CSV_COLUMNS, cleanAddress, ['name', 'street', 'city', 'postalCode']);
+    const { rows, errors } = importCsv(req.body?.csv, ADDRESS_CSV_COLUMNS, cleanAddress, ['company', 'name', 'phone', 'street', 'city']);
     if (errors.length) return res.status(400).json({ success: false, message: errors[0], errors });
 
     const erase = req.body?.erase === true;
@@ -488,8 +489,9 @@ export const getTickets = async (req: Request, res: Response, next: NextFunction
     const statusWanted = asString(q.status, 20).toLowerCase().replace(/\s+/g, '_');
     const statusKey = Object.entries(TICKET_STATUS_LABEL).find(([k, v]) => k === statusWanted || v.toLowerCase().replace(/\s+/g, '_') === statusWanted)?.[0];
 
+    const attachments = await attachmentsByTicket(user ? [user._id] : []);
     const tickets = (user?.tickets || [])
-      .map((t: any, i: number) => serializeTicket(t, i))
+      .map((t: any, i: number) => ({ ...serializeTicket(t, i), attachments: attachments.get(String(t._id)) || [] }))
       .filter((t: any) => {
         if (from && new Date(t.createdAt) < from) return false;
         if (to && new Date(t.createdAt) > to) return false;

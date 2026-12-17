@@ -30,8 +30,9 @@ export const getPaymentHistory = async (req: Request, res: Response, next: NextF
     const page = all ? 1 : clampInt(req.query.page, 1, 1, 100000);
 
 
-    type Row = { type: 'shipment' | 'invoice'; id: string; reference: string; shipmentNumber: string; date: Date; method?: string; amount: number; currency: string; status: string };
+    type Row = { type: 'shipment' | 'invoice'; id: string; reference: string; shipmentNumber: string; date: Date; method?: string; amount: number; currency: string; status: string; cardBrand?: string; cardLast4?: string; cardExpMonth?: number; cardExpYear?: number };
     const rows: Row[] = [];
+    const cardOf = (p: any) => (p?.cardLast4 ? { cardBrand: p.cardBrand, cardLast4: p.cardLast4, cardExpMonth: p.cardExpMonth, cardExpYear: p.cardExpYear } : {});
 
     // Every shipment of this user that was actually charged, whatever the chargeFor filter (invoice rows hang off them).
     const shipments = await Shipment.find({
@@ -44,7 +45,7 @@ export const getPaymentHistory = async (req: Request, res: Response, next: NextF
         rows.push({
           type: 'shipment', id: String(s._id), reference: s.shipmentNumber, shipmentNumber: s.shipmentNumber, date,
           method: s.payment?.method, amount: Number(s.payment?.amount || 0), currency: s.payment?.currency || 'CAD',
-          status: s.payment?.status === 'refunded' ? 'Refunded' : 'Paid',
+          status: s.payment?.status === 'refunded' ? 'Refunded' : 'Paid', ...cardOf(s.payment),
         });
       }
     }
@@ -57,7 +58,7 @@ export const getPaymentHistory = async (req: Request, res: Response, next: NextF
         if (!parent) continue;
         rows.push({
           type: 'invoice', id: String(a._id), reference: a.invoiceReference, shipmentNumber: parent.shipmentNumber, date: a.createdAt,
-          method: parent.payment?.method, amount: Number(a.amount || 0), currency: a.currency || parent.payment?.currency || 'CAD', status: 'Paid',
+          method: parent.payment?.method, amount: Number(a.amount || 0), currency: a.currency || parent.payment?.currency || 'CAD', status: 'Paid', ...cardOf(parent.payment),
         });
       }
     }
@@ -68,12 +69,18 @@ export const getPaymentHistory = async (req: Request, res: Response, next: NextF
       .filter(r => !needle || needle.test(r.reference) || needle.test(r.shipmentNumber))
       .sort((a, b) => +new Date(b.date) - +new Date(a.date));
 
+    // Most recent paid shipment that has stored card details (account page "Last 4 digits" / expiry), whatever the filters.
+    const withCard = shipments
+      .filter(s => s.payment?.status === 'completed' && (s.payment as any)?.cardLast4)
+      .sort((a, b) => +new Date((b.payment?.paidAt || b.createdAt) as any) - +new Date((a.payment?.paidAt || a.createdAt) as any))[0];
+    const card = withCard ? cardOf(withCard.payment) : null;
+
     const total = filtered.length;
     const start = (page - 1) * limit;
     res.json({
       success: true,
       transactions: filtered.slice(start, start + limit),
-      total, page, pages: Math.max(1, Math.ceil(total / limit)), limit,
+      card, total, page, pages: Math.max(1, Math.ceil(total / limit)), limit,
     });
   } catch (error) { next(error); }
 };

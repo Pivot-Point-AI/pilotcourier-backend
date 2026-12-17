@@ -7,7 +7,8 @@ import { downloadInvoice, listInvoices, getInvoice } from '../controllers/invoic
 import {
   getInboxCounts, getCustomerDetail, setCustomerActive, listTickets, updateTicket, listMessages, updateMessage, listAdjustments, getNetparcelOrder,
 } from '../controllers/admin-manage.controller';
-import { Router } from 'express';
+import express, { Router } from 'express';
+import { uploadTicketAttachment, downloadTicketAttachment, adminDownloadTicketAttachment, ATTACHMENT_BODY_LIMIT } from '../controllers/ticket-attachment.controller';
 import rateLimit from 'express-rate-limit';
 import { getPostal } from '../controllers/geo.controller';
 import { submitContact, subscribeNewsletter } from '../controllers/contact.controller';
@@ -24,7 +25,7 @@ import {
 } from '../controllers/auth.controller';
 import {
   getRates, bookShipment, bookGuestShipment, confirmPayment, claimShipment, trackShipment, cancelShipment,
-  getMyShipments, downloadLabel, downloadDocuments,
+  getMyShipments, getMyShipment, downloadLabel, downloadDocuments,
 } from '../controllers/shipment.controller';
 import { getPublicConfig } from '../controllers/config.controller';
 import { createStripeIntent, stripeWebhook, createPayPalOrder, capturePayPalOrder } from '../controllers/payment.controller';
@@ -136,6 +137,9 @@ router.post('/auth/products/import', authenticate, importProducts);
 // ── Tickets ───────────────────────────────────────────────────────────────────
 router.get('/auth/tickets', authenticate, getTickets);
 router.post('/auth/tickets', authenticate, createTicket);
+// Document upload: base64 in JSON, parsed here with a larger limit and only after the caller is authenticated.
+router.post('/auth/tickets/:ticketId/attachments', authenticate, express.json({ limit: ATTACHMENT_BODY_LIMIT }), uploadTicketAttachment);
+router.get('/auth/tickets/attachments/:id', authenticate, downloadTicketAttachment);
 
 // ── Store connection requests ─────────────────────────────────────────────────
 router.get('/auth/stores', authenticate, getStores);
@@ -175,6 +179,7 @@ router.post('/shipments/:id/claim', authenticate, claimLimiter, claimShipment);
 router.get('/shipments/track/:trackingNumber', trackShipment);
 router.post('/shipments/:id/cancel', authenticate, auditAdminActions, cancelShipment);
 router.get('/shipments/my', authenticate, getMyShipments);
+router.get('/shipments/:id', authenticate, getMyShipment);
 router.get('/shipments/:id/invoice', authenticate, downloadInvoice);
 router.get('/invoices', authenticate, listInvoices);
 router.get('/invoices/:id', authenticate, getInvoice);
@@ -215,6 +220,7 @@ router.get('/admin/users/:id', authenticate, requireAdmin, getCustomerDetail);
 router.patch('/admin/users/:id/active', authenticate, requireAdmin, setCustomerActive);
 router.get('/admin/tickets', authenticate, requireAdmin, listTickets);
 router.patch('/admin/tickets/:userId/:ticketId', authenticate, requireAdmin, updateTicket);
+router.get('/admin/tickets/attachments/:id', authenticate, requireAdmin, adminDownloadTicketAttachment);
 router.get('/admin/messages', authenticate, requireAdmin, listMessages);
 router.patch('/admin/messages/:id', authenticate, requireAdmin, updateMessage);
 router.get('/admin/adjustments', authenticate, requireAdmin, listAdjustments);

@@ -98,6 +98,7 @@ interface NpCustomsInvoice {
   items: Array<{
     description: string;
     harmonized_code?: string;
+    sku?: string;
     origin_country_code: string;
     quantity: number;
     unit_price: number;
@@ -381,6 +382,7 @@ class NetParcelService {
       quantity: number;
       description: string;
       hsCode?: string;
+      sku?: string;
       madeIn: string;
       cusma?: boolean;
       section232?: boolean;
@@ -402,6 +404,7 @@ class NetParcelService {
       items: (invoice.products || []).map((p) => ({
         description: p.description,
         ...(p.hsCode ? { harmonized_code: p.hsCode } : {}),
+        ...(p.sku ? { sku: p.sku } : {}),
         origin_country_code: p.madeIn,
         quantity: p.quantity,
         unit_price: p.unitPrice,
