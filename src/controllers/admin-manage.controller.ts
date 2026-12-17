@@ -6,6 +6,7 @@ import Adjustment from '../models/Adjustment';
 import ContactMessage from '../models/ContactMessage';
 import { asString, clampInt, escapeRegex } from '../utils/sanitize';
 import { requestError } from '../utils/shipment-access';
+import netparcelService from '../services/netparcel.service';
 
 // Admin-only management routes: customers, support tickets, contact messages and weight adjustments.
 // Every route is mounted behind authenticate + requireAdmin, and every change is written to the admin audit log.
@@ -204,5 +205,25 @@ export const listAdjustments = async (req: Request, res: Response, next: NextFun
       return { ...r, shipmentNumber: s?.shipmentNumber, trackingNumber: s?.trackingNumber };
     });
     res.json({ success: true, adjustments, summary: byStatus.map((r: any) => ({ status: r._id, count: r.n, amount: r.amount })), pagination: pages(page, limit, total) });
+  } catch (error) { next(error); }
+};
+
+// ── What netParcel itself says about an order (read-only) ─────────────────────
+// GET /api/admin/netparcel/orders/:orderId
+// Used to see which fields netParcel returns (for example billed weight and billed charge after a carrier adjustment).
+// Label documents are removed: they are large and not needed here.
+export const getNetparcelOrder = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const orderId = Number(req.params.orderId);
+    if (!Number.isInteger(orderId) || orderId <= 0) throw requestError(400, 'Enter a netParcel order number.');
+    const raw = await netparcelService.getOrderRaw(orderId);
+    const strip = (value: any, depth = 0): any => {
+      if (Array.isArray(value)) return value.slice(0, 50).map((v) => strip(v, depth + 1));
+      if (value && typeof value === 'object') {
+        return Object.fromEntries(Object.entries(value).filter(([k]) => k !== 'documents' && k !== 'base64_encoded_string').map(([k, v]) => [k, depth > 6 ? '[deep]' : strip(v, depth + 1)]));
+      }
+      return typeof value === 'string' && value.length > 300 ? value.slice(0, 300) + '…' : value;
+    };
+    res.json({ success: true, orderId, netparcel: strip(raw) });
   } catch (error) { next(error); }
 };

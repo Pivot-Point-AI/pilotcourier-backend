@@ -23,7 +23,7 @@ const lean = (v) => ({ lean: async () => v });
 
 test('every new admin route is behind authenticate and requireAdmin', () => {
   const src = fs.readFileSync(path.join(__dirname, '../src/routes/index.ts'), 'utf8');
-  for (const route of ['inbox-counts', 'users/:id', 'users/:id/active', 'tickets', 'tickets/:userId/:ticketId', 'messages', 'messages/:id', 'adjustments']) {
+  for (const route of ['inbox-counts', 'users/:id', 'users/:id/active', 'tickets', 'tickets/:userId/:ticketId', 'messages', 'messages/:id', 'adjustments', 'netparcel/orders/:orderId']) {
     const line = src.split('\n').find((l) => l.includes(`'/admin/${route}'`));
     assert.ok(line, route + ' is registered');
     assert.match(line, /authenticate, requireAdmin/, route + ' is admin only');
@@ -104,4 +104,14 @@ test('the contact form still answers the same way, and keeps a copy', async () =
   stored = undefined; stub(ContactMessage, 'create', async (d) => { stored = d; });
   r = await call(contact.submitContact, { body: { ...body, website: 'http://spam' } });
   assert.equal(r.res.data.success, true); assert.equal(stored, undefined);
+});
+
+test('the netParcel order lookup needs a real order number and hides label documents', async () => {
+  const carrier = require('../dist/services/netparcel.service').default;
+  let r = await call(manage.getNetparcelOrder, { params: { orderId: 'abc' } });
+  assert.equal(r.error.statusCode, 400);
+  stub(carrier, 'getOrderRaw', async (id) => ({ order: { order_id: id, total_price: 14.8, billed_price: 20, documents: [{ base64_encoded_string: 'AAAA' }] } }));
+  r = await call(manage.getNetparcelOrder, { params: { orderId: '9057441' } });
+  assert.equal(r.res.data.netparcel.order.billed_price, 20);
+  assert.equal(r.res.data.netparcel.order.documents, undefined);
 });

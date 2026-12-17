@@ -5,7 +5,7 @@ import { catalogue } from '../services/customs.service';
 import subdivisions from '../data/subdivisions.json';
 import { downloadInvoice } from '../controllers/invoice.controller';
 import {
-  getInboxCounts, getCustomerDetail, setCustomerActive, listTickets, updateTicket, listMessages, updateMessage, listAdjustments,
+  getInboxCounts, getCustomerDetail, setCustomerActive, listTickets, updateTicket, listMessages, updateMessage, listAdjustments, getNetparcelOrder,
 } from '../controllers/admin-manage.controller';
 import { Router } from 'express';
 import rateLimit from 'express-rate-limit';
@@ -203,6 +203,7 @@ router.patch('/admin/tickets/:userId/:ticketId', authenticate, requireAdmin, upd
 router.get('/admin/messages', authenticate, requireAdmin, listMessages);
 router.patch('/admin/messages/:id', authenticate, requireAdmin, updateMessage);
 router.get('/admin/adjustments', authenticate, requireAdmin, listAdjustments);
+router.get('/admin/netparcel/orders/:orderId', authenticate, requireAdmin, getNetparcelOrder);
 
 // ── Public forms (contact, newsletter) ───────────────────────────────────────
 // Stricter than the global limit: each submission can send an email to support.

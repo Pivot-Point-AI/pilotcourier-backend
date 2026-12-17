@@ -268,6 +268,19 @@ class NetParcelService {
     }
   }
 
+  /** The whole order answer exactly as netParcel sends it (getOrder keeps only `order`). Read-only; used by staff tooling. */
+  async getOrderRaw(orderId: number, trackingNumber?: string): Promise<any> {
+    try {
+      const payload: any = { order: { order_id: orderId } };
+      if (trackingNumber) payload.order.tracking_number = trackingNumber;
+      const response = await this.client.post('/shipping_service', payload);
+      return response.data;
+    } catch (error: any) {
+      logger.error('netParcel getOrderRaw error:', error?.response?.data || error.message);
+      throw new Error(error?.response?.data?.message || 'Failed to retrieve order information');
+    }
+  }
+
   // ── Helpers to build API payloads from internal models ───────────────────
 
   buildAddress(addr: {
