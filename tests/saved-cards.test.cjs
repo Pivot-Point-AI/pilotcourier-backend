@@ -89,7 +89,7 @@ test('flag off: every saved-card route answers 404, the config route still works
 
 test('flag off: no Stripe or database call can be reached through the router', async () => {
   const wanted = [['post', '/payments/cards/setup'], ['get', '/payments/cards'], ['post', '/payments/cards/:paymentMethodId/default'],
-    ['delete', '/payments/cards/:paymentMethodId'], ['post', '/payments/stripe/pay-saved']];
+    ['post', '/payments/stripe/pay-saved']];
   for (const [method, path] of wanted) {
     const layer = router.stack.find(l => l.route && l.route.path === path && l.route.methods[method]);
     assert.ok(layer, `${method} ${path} is registered`);
@@ -152,24 +152,20 @@ test('setup ignores any customer id sent by the client', async () => {
   assert.equal(intent.customer, 'cus_user');
 });
 
-test('another user\'s payment method cannot be made default or removed', async () => {
+test('another user\'s payment method cannot be made default', async () => {
   stubUser(); stubCustomer(); stubOwnCards();
   stub(payment.stripe.customers, 'update', () => assert.fail('default changed'));
-  stub(payment.stripe.paymentMethods, 'detach', () => assert.fail('card detached'));
   assert.equal((await invoke(cards.setDefaultCard, {params: {paymentMethodId: 'pm_foreign_9999'}})).status, 404);
-  assert.equal((await invoke(cards.removeCard, {params: {paymentMethodId: 'pm_foreign_9999'}})).status, 404);
-  assert.equal((await invoke(cards.removeCard, {params: {paymentMethodId: 'not-a-payment-method'}})).status, 400);
 });
 
-test('own card can be made default and removed', async () => {
+test('own card can be made default; there is no way to remove a card', async () => {
   stubUser(); stubCustomer(); stubOwnCards();
-  let updated; let detached;
+  let updated;
   stub(payment.stripe.customers, 'update', async (cus, p) => { updated = {cus, p}; return {}; });
-  stub(payment.stripe.paymentMethods, 'detach', async (pmId) => { detached = pmId; return {}; });
   assert.equal((await invoke(cards.setDefaultCard, {params: {paymentMethodId: 'pm_own_1111'}})).status, 200);
   assert.deepEqual(updated, {cus: 'cus_user', p: {invoice_settings: {default_payment_method: 'pm_own_1111'}}});
-  assert.equal((await invoke(cards.removeCard, {params: {paymentMethodId: 'pm_own_1111'}})).status, 200);
-  assert.equal(detached, 'pm_own_1111');
+  assert.equal(cards.removeCard, undefined);
+  assert.ok(!router.stack.some(l => l.route && l.route.path === '/payments/cards/:paymentMethodId' && l.route.methods.delete), 'no DELETE card route');
 });
 
 test('pay-saved: amount comes from the stored shipment, never from the client; settlement is left to the confirm path', async () => {

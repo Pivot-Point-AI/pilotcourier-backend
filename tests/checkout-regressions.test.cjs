@@ -90,7 +90,7 @@ test('pickup-scheduled shipment is cancellable once the carrier confirms; same d
 stub(payment.stripe.paymentIntents,'retrieve',async()=>({id:'pi_test',status:'canceled'}));stub(require('../dist/models/User').default,'findById',()=>({select:async()=>({email:'owner@example.com'})}));stub(require('../dist/services/email.service').default,'sendCancellationConfirmation',async()=>{}); const s=document();s.status='pickup_scheduled';s.payment.status='completed';s.netparcelOrderId=42;s.createdAt=new Date();stub(s,'save',async()=>s);stub(Shipment,'findById',async()=>s);
  stub(carrier,'cancelShipment',async()=>({shipment:{status:'CANCELLED',order_id:42}}));
  const r=await invoke(controller.cancelShipment);assert.equal(r.status,200);assert.equal(s.status,'cancelled');assert.equal(r.data.refundAmount,600);assert.equal(r.data.refundNeedsReview,false);
- assert.match(fs.readFileSync('../frontend/src/app/account/shipments/page.tsx','utf8'),/cancellable = [^\n]*'pickup_scheduled'/);
+ assert.match(['page.tsx','_status.tsx'].map(f => { try { return fs.readFileSync('../frontend/src/app/account/shipments/' + f,'utf8'); } catch { return ''; } }).join('\n'),/cancellable = [^\n]*'pickup_scheduled'/);
 });
 test('international customs invoice uses the documented netParcel field names',async()=>{
  let sent;stub(carrier,'createShipment',async p=>{sent=p;return{order_id:1,documents:[]}});

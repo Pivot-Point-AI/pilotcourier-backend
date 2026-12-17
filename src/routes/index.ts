@@ -30,7 +30,7 @@ import {
 import { getPublicConfig } from '../controllers/config.controller';
 import { createStripeIntent, stripeWebhook, createPayPalOrder, capturePayPalOrder } from '../controllers/payment.controller';
 import { getPaymentHistory } from '../controllers/payment-history.controller';
-import { requireSavedCards, getSavedCardsConfig, createCardSetup, getSavedCards, setDefaultCard, removeCard, paySavedCard } from '../controllers/saved-cards.controller';
+import { requireSavedCards, getSavedCardsConfig, createCardSetup, getSavedCards, setDefaultCard, paySavedCard } from '../controllers/saved-cards.controller';
 import {
   getAllShipments, getDashboardStats, updateShipmentStatus, overridePrice, getAllUsers, getNewsletterSubscribers,
   getUnclaimedShipments, releaseGuestLabel, retryLabel, refundCancelledShipment, getAuditLog,
@@ -209,7 +209,6 @@ router.get('/payments/cards/config', getSavedCardsConfig);
 router.post('/payments/cards/setup', authenticate, requireSavedCards, cardSetupLimiter, createCardSetup);
 router.get('/payments/cards', authenticate, requireSavedCards, cardManageLimiter, getSavedCards);
 router.post('/payments/cards/:paymentMethodId/default', authenticate, requireSavedCards, cardManageLimiter, setDefaultCard);
-router.delete('/payments/cards/:paymentMethodId', authenticate, requireSavedCards, cardManageLimiter, removeCard);
 router.post('/payments/stripe/pay-saved', authenticate, requireSavedCards, paymentAttemptLimiter, paySavedCard);
 
 // ── Admin ─────────────────────────────────────────────────────────────────────

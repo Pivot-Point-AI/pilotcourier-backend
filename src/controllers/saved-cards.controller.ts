@@ -115,17 +115,7 @@ export const setDefaultCard = async (req: Request, res: Response, next: NextFunc
   } catch (error) { next(error); }
 };
 
-// DELETE /payments/cards/:paymentMethodId
-export const removeCard = async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const paymentMethodId = paymentMethodParam(req.params.paymentMethodId);
-    const customerId = await existingCustomerId(callerId(req));
-    if (!customerId) throw requestError(404, 'Saved card not found.');
-    await ownedCard(customerId, paymentMethodId);
-    await stripe.paymentMethods.detach(paymentMethodId);
-    res.json({ success: true });
-  } catch (error) { next(error); }
-};
+// Saved cards are deliberately never removable through the API: a later weight-adjustment charge may need the card.
 
 const OPEN_STATES = ['requires_payment_method', 'requires_confirmation', 'requires_action'];
 
