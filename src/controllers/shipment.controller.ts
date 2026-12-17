@@ -60,7 +60,7 @@ export const generateLabelForShipment = async (shipment: IShipment): Promise<boo
     // a note of the change. A date that is still today or later is sent exactly as booked.
     const shipDate = labelShipDate(pd?.pickupDate);
     if (pd?.pickupDate !== shipDate) {
-      shipment.statusHistory.push({ status: shipment.status, timestamp: new Date(),
+      if (Array.isArray(shipment.statusHistory)) shipment.statusHistory.push({ status: shipment.status, timestamp: new Date(),
         note: pd?.pickupDate ? `Ship date moved from ${pd.pickupDate} to ${shipDate} because the booked date had passed.` : `No ship date was saved; ${shipDate} was used.` } as any);
       if (pd && pd.pickupDate) pd.pickupDate = shipDate;
     }
