@@ -31,6 +31,8 @@ export interface ITicket {
   message: string;
   orderNumber?: string;
   status: 'open' | 'in_progress' | 'closed';
+  adminNote?: string;
+  handledAt?: Date;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -136,6 +138,8 @@ const TicketSchema = new Schema({
   message: { type: String, required: true },
   orderNumber: { type: String },
   status: { type: String, enum: ['open', 'in_progress', 'closed'], default: 'open' },
+  adminNote: { type: String, maxlength: 1000 },
+  handledAt: { type: Date },
 }, { timestamps: true });
 
 const UserSchema = new Schema<IUser>(

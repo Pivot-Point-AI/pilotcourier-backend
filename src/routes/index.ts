@@ -4,6 +4,9 @@ import { approveCustoms } from '../controllers/customs.controller';
 import { catalogue } from '../services/customs.service';
 import subdivisions from '../data/subdivisions.json';
 import { downloadInvoice } from '../controllers/invoice.controller';
+import {
+  getInboxCounts, getCustomerDetail, setCustomerActive, listTickets, updateTicket, listMessages, updateMessage, listAdjustments,
+} from '../controllers/admin-manage.controller';
 import { Router } from 'express';
 import rateLimit from 'express-rate-limit';
 import { getPostal } from '../controllers/geo.controller';
@@ -192,6 +195,14 @@ router.patch('/admin/shipments/:id/status', authenticate, requireAdmin, updateSh
 router.patch('/admin/shipments/:id/price', authenticate, requireAdmin, overridePrice);
 router.get('/admin/users', authenticate, requireAdmin, getAllUsers);
 router.get('/admin/newsletter', authenticate, requireAdmin, getNewsletterSubscribers);
+router.get('/admin/inbox-counts', authenticate, requireAdmin, getInboxCounts);
+router.get('/admin/users/:id', authenticate, requireAdmin, getCustomerDetail);
+router.patch('/admin/users/:id/active', authenticate, requireAdmin, setCustomerActive);
+router.get('/admin/tickets', authenticate, requireAdmin, listTickets);
+router.patch('/admin/tickets/:userId/:ticketId', authenticate, requireAdmin, updateTicket);
+router.get('/admin/messages', authenticate, requireAdmin, listMessages);
+router.patch('/admin/messages/:id', authenticate, requireAdmin, updateMessage);
+router.get('/admin/adjustments', authenticate, requireAdmin, listAdjustments);
 
 // ── Public forms (contact, newsletter) ───────────────────────────────────────
 // Stricter than the global limit: each submission can send an email to support.

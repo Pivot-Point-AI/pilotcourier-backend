@@ -1,5 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import NewsletterSubscriber from '../models/NewsletterSubscriber';
+import ContactMessage from '../models/ContactMessage';
+import logger from '../utils/logger';
 import emailService from '../services/email.service';
 import { requestError } from '../utils/shipment-access';
 import { COMPANY_EMAIL } from '../utils/company';
@@ -22,9 +24,21 @@ export const submitContact = async (req: Request, res: Response, next: NextFunct
     if (!name || !subject || !message) throw requestError(400, 'Please fill in your name, subject and message.');
     if (!EMAIL_RE.test(email)) throw requestError(400, 'Please enter a valid email address.');
 
+    let emailSent = true;
     try {
       await emailService.sendContactMessage({ name, email, subject, message });
     } catch {
+      emailSent = false;
+    }
+
+    // Keep a copy for the admin inbox. A failure here must never change the answer the visitor gets.
+    try {
+      await ContactMessage.create({ name, email, subject, message, emailSent });
+    } catch (storeError: any) {
+      logger.warn(`Could not store contact message: ${storeError?.message}`);
+    }
+
+    if (!emailSent) {
       return res.status(502).json({ success: false,
         message: 'Your message could not be sent. Please try again later or email ' + COMPANY_EMAIL + '.' });
     }
