@@ -1154,6 +1154,7 @@ export const cancelShipment = async (req: Request, res: Response, next: NextFunc
     }
 
     // The carrier must confirm CANCELLED; netParcel can answer 200 with errors and the unchanged status.
+    let carrierConfirmedCancel = false;
     if (shipment.netparcelOrderId) {
       let carrierStatus = '';
       let carrierErrors: string[] = [];
@@ -1164,7 +1165,8 @@ export const cancelShipment = async (req: Request, res: Response, next: NextFunc
       } catch (err) {
         logger.warn(`netParcel carrier cancellation failed for shipment ${shipment._id}:`, err);
       }
-      if (carrierStatus !== 'CANCELLED') {
+      carrierConfirmedCancel = carrierStatus === 'CANCELLED';
+      if (!carrierConfirmedCancel) {
         return res.status(502).json({ success: false,
           message: 'The carrier could not cancel this shipment, so it has not been cancelled. Please try again or contact support.',
           ...(carrierErrors.length ? { carrierErrors: carrierErrors.slice(0, 5) } : {}) });
@@ -1197,10 +1199,10 @@ export const cancelShipment = async (req: Request, res: Response, next: NextFunc
 
     await shipment.save();
 
-    // Same day, no label ever produced: nothing could have been used, so the full refund is paid now.
+    // Same day, and nothing left that could be used (no carrier order, or the carrier just voided it): refund now.
     let refundedNow = false;
-    if (isAutoRefundableCancellation(shipment, decision)) {
-      refundedNow = (await autoRefundCancelledShipment(shipment._id, refundAmount)) === 'refunded';
+    if (isAutoRefundableCancellation(shipment, decision, carrierConfirmedCancel)) {
+      refundedNow = (await autoRefundCancelledShipment(shipment._id, refundAmount, carrierConfirmedCancel)) === 'refunded';
       if (!refundedNow) {
         try { await emailService.sendOpsAlert(`Automatic refund failed for ${shipment.shipmentNumber}`, [`Refund ${refundAmount.toFixed(2)} ${shipment.payment.currency} by hand with the Refund button in Admin.`]); }
         catch (error) { logger.warn('Refund alert email failed', error); }

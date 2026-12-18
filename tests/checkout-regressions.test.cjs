@@ -89,7 +89,9 @@ test('pickup-scheduled shipment is cancellable once the carrier confirms; same d
  stub(carrier,'getOrder',async()=>({total_price:400}));
 stub(payment.stripe.paymentIntents,'retrieve',async()=>({id:'pi_test',status:'canceled'}));stub(require('../dist/models/User').default,'findById',()=>({select:async()=>({email:'owner@example.com'})}));stub(require('../dist/services/email.service').default,'sendCancellationConfirmation',async()=>{}); const s=document();s.status='pickup_scheduled';s.payment.status='completed';s.netparcelOrderId=42;s.createdAt=new Date();stub(s,'save',async()=>s);stub(Shipment,'findById',async()=>s);
  stub(carrier,'cancelShipment',async()=>({shipment:{status:'CANCELLED',order_id:42}}));
+ const calls=autoRefundHarness();stub(payment.stripe.refunds,'create',async(p)=>{calls.refunds.push(p);return {id:'re_pickup',amount:p.amount}});
  const r=await invoke(controller.cancelShipment);assert.equal(r.status,200);assert.equal(s.status,'cancelled');assert.equal(r.data.refundAmount,600);assert.equal(r.data.refundNeedsReview,false);
+ assert.equal(r.data.refundedNow,true);assert.equal(calls.refunds.length,1);
  assert.match(['page.tsx','_status.tsx'].map(f => { try { return fs.readFileSync('../frontend/src/app/account/shipments/' + f,'utf8'); } catch { return ''; } }).join('\n'),/cancellable = [^\n]*'pickup_scheduled'/);
 });
 test('international customs invoice uses the documented netParcel field names',async()=>{
@@ -385,7 +387,7 @@ test('PayPal refund uses the bound capture, original currency and idempotency ke
  assert.equal(sent.config.headers['PayPal-Request-Id'],`refund-${id}-2500`);
  assert.equal(s.payment.refundedAmount,25);
 });
-// Same-day cancellation, full amount owed, no label or carrier order ever produced: refunded automatically.
+// Same-day cancellation, full amount owed, nothing usable left (no carrier order, or the carrier voided it): refunded automatically.
 function paidNoLabel(extra={}){const s=document();s.status='label_pending';s.payment.status='completed';s.payment.method='stripe';s.createdAt=new Date();Object.assign(s,extra);stub(s,'save',async()=>s);stub(Shipment,'findById',async()=>s);return s;}
 function autoRefundHarness(){const mail=require('../dist/services/email.service').default;const calls={refunds:[],alerts:[],released:[]};
  stub(mail,'sendCancellationConfirmation',async()=>{});stub(mail,'sendOpsAlert',async(subject)=>{calls.alerts.push(subject)});
@@ -398,13 +400,27 @@ test('same-day cancel with no label produced refunds the full amount automatical
  assert.equal(r.status,200);assert.equal(s.status,'cancelled');assert.equal(r.data.refundAmount,600);assert.equal(r.data.refundedNow,true);
  assert.equal(calls.refunds.length,1);assert.equal(calls.refunds[0].payment_intent,'pi_test');assert.equal(calls.claimed.payment.refundId,'re_auto');assert.equal(calls.alerts.length,0);
 });
-test('automatic refund is not used when a label, tracking number or carrier order exists',async()=>{
- for(const extra of [{trackingNumber:'1Z999'},{netparcelOrderId:42},{labelFailure:'uncertain'}]){
-  const calls=autoRefundHarness();stub(payment.stripe.refunds,'create',async(p)=>{calls.refunds.push(p);return {id:'re_x'}});
+test('same-day cancel of a label the carrier confirms CANCELLED is refunded automatically',async()=>{
+ for(const extra of [{netparcelOrderId:42},{netparcelOrderId:42,trackingNumber:'1Z999',status:'label_generated'}]){
+  const calls=autoRefundHarness();stub(payment.stripe.refunds,'create',async(p)=>{calls.refunds.push(p);return {id:'re_void',amount:p.amount}});
   stub(carrier,'getOrder',async()=>({total_price:400}));stub(carrier,'cancelShipment',async()=>({shipment:{status:'CANCELLED',order_id:42}}));
+  paidNoLabel(extra);const r=await invoke(controller.cancelShipment,{user:{userId:owner,role:'admin'}});
+  assert.equal(r.status,200,JSON.stringify(extra));assert.equal(r.data.refundedNow,true,JSON.stringify(extra));assert.equal(calls.refunds.length,1,JSON.stringify(extra));
+  assert.match(calls.claimed.cancellation.notes,/carrier confirmed the cancellation/);
+ }
+});
+test('automatic refund is not used for an unclear carrier answer or a tracking number with no carrier order to cancel',async()=>{
+ for(const extra of [{trackingNumber:'1Z999'},{labelFailure:'uncertain'}]){
+  const calls=autoRefundHarness();stub(payment.stripe.refunds,'create',async(p)=>{calls.refunds.push(p);return {id:'re_x'}});
   paidNoLabel(extra);const r=await invoke(controller.cancelShipment,{user:{userId:owner,role:'admin'}});
   assert.equal(r.status,200,JSON.stringify(extra));assert.equal(r.data.refundedNow,false,JSON.stringify(extra));assert.equal(calls.refunds.length,0,JSON.stringify(extra));
  }
+});
+test('when the carrier does not confirm the cancellation, nothing is cancelled or refunded',async()=>{
+ const calls=autoRefundHarness();stub(payment.stripe.refunds,'create',async(p)=>{calls.refunds.push(p);return {id:'re_x'}});
+ stub(carrier,'getOrder',async()=>({total_price:400}));stub(carrier,'cancelShipment',async()=>({shipment:{status:'READY FOR SHIPPING',order_id:42}}));
+ const s=paidNoLabel({netparcelOrderId:42});const r=await invoke(controller.cancelShipment,{user:{userId:owner,role:'admin'}});
+ assert.equal(r.status,502);assert.notEqual(s.status,'cancelled');assert.equal(calls.refunds.length,0);
 });
 test('automatic refund is not used after the booking day or when switched off',async()=>{
  let calls=autoRefundHarness();stub(payment.stripe.refunds,'create',async(p)=>{calls.refunds.push(p);return {id:'re_x'}});
