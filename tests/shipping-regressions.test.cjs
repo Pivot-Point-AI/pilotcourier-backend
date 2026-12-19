@@ -91,13 +91,7 @@ test('standard packages retain false handling and explicit zero insurance', () =
   assert.equal(result.packages[0].insurance_amount, 0);
   assert.equal(result.packages[0].freight_class, undefined);
 });
-test('delivery date display is identical across timezones', () => {
-  const script = `const exports = {};\n${frontendCode}\nprocess.stdout.write(exports.formatDeliveryDate('2026-09-30'));`;
-  const results = ['America/Toronto', 'Asia/Karachi', 'Pacific/Honolulu', 'Pacific/Kiritimati'].map(TZ => execFileSync(process.execPath, ['-e', script], { env: { ...process.env, TZ }, encoding: 'utf8' }));
-  assert.equal(new Set(results).size, 1);
-  assert.match(results[0], /30/);
-  assert.equal(frontend.exports.formatDeliveryDate('2026-02-30'), '2026-02-30');
-  assert.equal(frontend.exports.formatDeliveryDate('Pending'), 'Pending');
+test('carrier delivery dates are normalized without shifting the day', () => {
   assert.equal(normalizeDeliveryDate('30 September 2026'), '2026-09-30');
   assert.equal(normalizeDeliveryDate('2026-09-30T00:00:00+05:00'), '2026-09-30');
 });

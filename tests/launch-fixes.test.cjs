@@ -173,6 +173,27 @@ test('customer text is escaped in every email, and the tracking link is encoded'
   assert.ok(!/Refund Processing/.test(sent[3].html));
 });
 
+test('email links never point at a local machine, and the confirmation shows business days, not a date', async () => {
+  const sent = [];
+  stub(emailService.transporter, 'sendMail', async (m) => { sent.push(m); });
+  const s = {shipmentNumber: 'PC-1', trackingNumber: 'T1', shipper: {city: 'Toronto', province: 'ON'}, recipient: {city: 'Calgary', province: 'AB'},
+    payment: {amount: 10, currency: 'CAD'}, selectedRate: {carrierName: 'ICS', serviceName: 'ICS Ground', transitDays: 3, estimatedDelivery: '2026-09-30'}};
+  const before = process.env.FRONTEND_URL;
+  try {
+    process.env.FRONTEND_URL = 'http://localhost:3000';
+    await emailService.sendBookingConfirmation('a@example.com', s);
+    await emailService.sendRefundProcessed('a@example.com', s, 10, 'CAD');
+  } finally { process.env.FRONTEND_URL = before; }
+  for (const m of sent) {
+    assert.ok(!m.html.includes('localhost'), m.subject);
+    assert.match(m.html, /href="https:\/\/www\.pilotcourier\.com/);
+  }
+  assert.match(sent[0].html, /3 business days/);
+  assert.ok(!sent[0].html.includes('2026-09-30'), 'no delivery date');
+  await emailService.sendBookingConfirmation('a@example.com', {...s, selectedRate: {...s.selectedRate, transitDaysUnit: 'calendar'}});
+  assert.match(sent[2].html, /Not provided by carrier/);
+});
+
 test('a guest token stops working after it expires; older shipments without an expiry keep working', async () => {
   let filter;
   stub(Shipment, 'findOne', async (f) => { filter = f; return null; });

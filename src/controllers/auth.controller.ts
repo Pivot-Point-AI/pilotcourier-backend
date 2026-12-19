@@ -9,6 +9,7 @@ import logger from '../utils/logger';
 import { jwtSecret } from '../config/env';
 import { asString, isSingleEmail } from '../utils/sanitize';
 import { serializeSettings, parseSettingsInput } from '../utils/user-settings';
+import { siteUrl } from '../utils/site-url';
 import {
   cleanAddress, cleanProduct, cleanPackage, importCsv, ADDRESS_CSV_COLUMNS, PRODUCT_CSV_COLUMNS,
   MAX_SAVED_ADDRESSES, MAX_SAVED_PRODUCTS, MAX_SAVED_PACKAGES,
@@ -134,7 +135,7 @@ export const forgotPassword = async (req: Request, res: Response, next: NextFunc
     user.resetPasswordExpires = new Date(Date.now() + 60 * 60 * 1000); // 1 hour
     await user.save();
 
-    const resetUrl = `${process.env.FRONTEND_URL}/auth/reset-password?token=${rawToken}`;
+    const resetUrl = `${siteUrl()}/auth/reset-password?token=${rawToken}`;
     await emailService.sendPasswordResetEmail(user.email, user.firstName, resetUrl);
 
     res.json(genericResponse);

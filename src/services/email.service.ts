@@ -1,6 +1,14 @@
 import nodemailer from 'nodemailer';
 import logger from '../utils/logger';
 import { COMPANY_EMAIL, CANCELLATION_DISPATCH_FEE } from '../utils/company';
+import { siteUrl } from '../utils/site-url';
+
+/** Transit in business days only, never a delivery date. A count worked out from calendar dates is not shown. */
+const transitText = (rate: any): string => {
+  const days = Number(rate?.transitDays);
+  if (!(days > 0) || rate?.transitDaysUnit === 'calendar') return 'Not provided by carrier';
+  return `${days} business day${days === 1 ? '' : 's'}`;
+};
 
 interface EmailOptions {
   to: string;
@@ -77,7 +85,7 @@ class EmailService {
         </div>
         <div class="footer">
           <p>© 2024 Pilot Courier. All rights reserved.<br>
-          <a href="${process.env.FRONTEND_URL}">www.pilotcourier.com</a> | 
+          <a href="${siteUrl()}">www.pilotcourier.com</a> | 
           <a href="mailto:${COMPANY_EMAIL}">${COMPANY_EMAIL}</a></p>
         </div>
       </div>
@@ -112,8 +120,8 @@ class EmailService {
           <span class="card-value">${escapeHtml(String(shipment.recipient.city))}, ${escapeHtml(String(shipment.recipient.province))}</span>
         </div>
         <div class="card-row">
-          <span class="card-label">Est. Delivery</span>
-          <span class="card-value">${escapeHtml(String(shipment.selectedRate.estimatedDelivery || (shipment.selectedRate.transitDays ? `${shipment.selectedRate.transitDays} days` : 'Not provided by carrier')))}</span>
+          <span class="card-label">Transit Time</span>
+          <span class="card-value">${escapeHtml(transitText(shipment.selectedRate))}</span>
         </div>
         <div class="card-row">
           <span class="card-label">Total Paid</span>
@@ -121,7 +129,7 @@ class EmailService {
         </div>
       </div>
 
-      <a href="${process.env.FRONTEND_URL}/track?number=${encodeURIComponent(String(shipment.trackingNumber || ""))}" class="btn">Track Your Shipment</a>
+      <a href="${siteUrl()}/track?number=${encodeURIComponent(String(shipment.trackingNumber || ""))}" class="btn">Track Your Shipment</a>
       
       <div class="divider"></div>
       <p class="text"><strong>Cancellation Policy:</strong> Full refund if you cancel on the day you booked, before pickup. After that day we first check with the carrier: if the carrier returns its cost you get everything back, and if it keeps its cost you get back our own service charge. A $${CANCELLATION_DISPATCH_FEE.toFixed(2)} fee applies only to a pickup cancelled less than 1 hour before the pickup time or after the driver is on the way. After the parcel is picked up, a person reviews the request.</p>
@@ -202,7 +210,7 @@ class EmailService {
       <div class="greeting">Your label and documents are ready ✅</div>
       <p class="text">Print your label and attach it securely to the parcel. The same files are always available in your account.</p>
       ${this.shipmentCard(shipment)}
-      <a href="${escapeHtml(String(process.env.FRONTEND_URL || ''))}/account" class="btn">Open my account</a>
+      <a href="${escapeHtml(siteUrl())}/account" class="btn">Open my account</a>
     `;
     const attachments: NonNullable<EmailOptions['attachments']> = [];
     if (shipment.labelBase64) {
@@ -308,7 +316,7 @@ class EmailService {
         </div>
       </div>
 
-      <a href="${process.env.FRONTEND_URL}/track?number=${encodeURIComponent(String(shipment.trackingNumber || ''))}" class="btn">View Tracking Details</a>
+      <a href="${siteUrl()}/track?number=${encodeURIComponent(String(shipment.trackingNumber || ''))}" class="btn">View Tracking Details</a>
     `;
 
     await this.send({
@@ -323,7 +331,7 @@ class EmailService {
       <div class="greeting">Welcome to Pilot Courier, ${escapeHtml(firstName)}! 🎉</div>
       <p class="text">Your account has been created successfully. You can now access real-time rates from top carriers, book shipments, and track your packages — all in one place.</p>
       
-      <a href="${process.env.FRONTEND_URL}/quote" class="btn">Get Your First Quote</a>
+      <a href="${siteUrl()}/quote" class="btn">Get Your First Quote</a>
 
       <div class="divider"></div>
       <p class="text">Need help? Our team is available at <a href="mailto:${COMPANY_EMAIL}">${COMPANY_EMAIL}</a>.</p>

@@ -105,6 +105,7 @@ export interface IRate {
   totalCharge: number;
   currency: string;
   transitDays: number | null;
+  transitDaysUnit?: 'business' | 'calendar';
   estimatedDelivery?: string;
   isCheapest?: boolean;
   isFastest?: boolean;
@@ -233,6 +234,7 @@ const RateSchema = new Schema<IRate>({
   totalCharge: { type: Number, required: true },
   currency: { type: String, default: 'CAD' },
   transitDays: { type: Number },
+  transitDaysUnit: { type: String },
   estimatedDelivery: { type: String },
   isCheapest: { type: Boolean },
   isFastest: { type: Boolean },

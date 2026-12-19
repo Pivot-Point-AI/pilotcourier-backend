@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { Request } from 'express';
+import { siteUrl } from './site-url';
 
 /**
  * Guest checkout building blocks.
@@ -69,4 +70,4 @@ export const intentOwnerMarker = (shipment: { isGuest?: boolean; userId?: unknow
   shipment.isGuest ? 'guest' : String(shipment.userId);
 
 export const recoveryUrl = (shipmentId: unknown, token: string): string =>
-  `${(process.env.FRONTEND_URL || '').replace(/\/$/, '')}/booking/claim?s=${String(shipmentId)}#t=${token}`;
+  `${siteUrl()}/booking/claim?s=${String(shipmentId)}#t=${token}`;
