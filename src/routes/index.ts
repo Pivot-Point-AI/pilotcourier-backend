@@ -29,6 +29,7 @@ import {
 } from '../controllers/shipment.controller';
 import { getPublicConfig } from '../controllers/config.controller';
 import { createStripeIntent, stripeWebhook, createPayPalOrder, capturePayPalOrder } from '../controllers/payment.controller';
+import { updateStripeKey } from '../controllers/stripe-key.controller';
 import { getPaymentHistory } from '../controllers/payment-history.controller';
 import { requireSavedCards, getSavedCardsConfig, createCardSetup, getSavedCards, setDefaultCard, paySavedCard } from '../controllers/saved-cards.controller';
 import {
@@ -77,6 +78,12 @@ const codeAttemptLimiter = rateLimit({
 const adminPasswordLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, max: 5, skipSuccessfulRequests: true,
   keyGenerator: (req: any) => `pw:${req.user?.userId || req.ip}`,
+  standardHeaders: true, legacyHeaders: false,
+  message: tooMany('Too many attempts. Please try again in 15 minutes.'),
+});
+const stripeKeyLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, max: 10,
+  keyGenerator: (req: any) => `stripekey:${req.user?.userId || req.ip}`,
   standardHeaders: true, legacyHeaders: false,
   message: tooMany('Too many attempts. Please try again in 15 minutes.'),
 });
@@ -216,6 +223,8 @@ router.post('/payments/stripe/pay-saved', authenticate, requireSavedCards, payme
 // Every change an admin makes, and every refused attempt, is recorded (see AdminAudit).
 router.use('/admin', auditAdmin);
 router.get('/admin/audit', authenticate, requireAdmin, getAuditLog);
+// Write-only: the Stripe secret key can be replaced here but never read back.
+router.post('/admin/stripe-key', authenticate, requireAdmin, stripeKeyLimiter, updateStripeKey);
 router.get('/admin/dashboard', authenticate, requireAdmin, getDashboardStats);
 router.get('/admin/shipments', authenticate, requireAdmin, getAllShipments);
 router.get('/admin/shipments/unclaimed', authenticate, requireAdmin, getUnclaimedShipments);
