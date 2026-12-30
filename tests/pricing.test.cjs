@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { shippingCharge, isDomesticShipment } = require('../dist/utils/pricing');
+const { shippingCharge, hasLowerMinimumMarkup } = require('../dist/utils/pricing');
 
 delete process.env.SHIPPING_MARKUP_PERCENT;
 delete process.env.SHIPPING_MIN_MARKUP;
@@ -23,13 +23,13 @@ test('international charge keeps the $15 minimum (client examples)', () => {
   assert.equal(shippingCharge(28.34, false), 43.34);
 });
 
-test('domestic means Canada to Canada only', () => {
-  assert.equal(isDomesticShipment('CA', 'CA'), true);
-  assert.equal(isDomesticShipment('ca', ' CA '), true);
-  assert.equal(isDomesticShipment('CA', 'US'), false);
-  assert.equal(isDomesticShipment('US', 'CA'), false);
-  assert.equal(isDomesticShipment('GB', 'GB'), false);
-  assert.equal(isDomesticShipment(undefined, 'CA'), false);
+test('the $10 minimum covers Canada and the USA; everything else is international', () => {
+  for (const [from, to] of [['CA', 'CA'], ['ca', ' CA '], ['CA', 'US'], ['US', 'CA'], ['US', 'US']]) {
+    assert.equal(hasLowerMinimumMarkup(from, to), true, `${from}-${to}`);
+  }
+  for (const [from, to] of [['CA', 'GB'], ['US', 'MX'], ['GB', 'CA'], ['GB', 'GB'], [undefined, 'CA'], ['CA', '']]) {
+    assert.equal(hasLowerMinimumMarkup(from, to), false, `${from}-${to}`);
+  }
 });
 
 test('domestic minimum can be overridden by environment', () => {

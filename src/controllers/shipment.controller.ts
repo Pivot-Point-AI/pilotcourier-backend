@@ -11,7 +11,7 @@ import emailService from '../services/email.service';
 import { normalizeHsCode, requiresTenDigitHts, hasTenDigits } from '../utils/hs-code';
 import logger from '../utils/logger';
 import { tagRates, normalizeDeliveryDate, isSundayDate } from '../utils/rate-display';
-import { shippingCharge, isDomesticShipment } from '../utils/pricing';
+import { shippingCharge, hasLowerMinimumMarkup } from '../utils/pricing';
 import { ownedShipment, payableShipment, assertDocumentAccess, requestError } from '../utils/shipment-access';
 import {
   GUEST_BODY_LIMIT_BYTES, GUEST_TOKEN_DAYS, GUEST_TOKEN_HEADER, RECOVERY_TOKEN_HEADER, guestMode, guestBookingAllowed,
@@ -588,8 +588,8 @@ export const getRates = async (req: Request, res: Response, next: NextFunction) 
     }
 
     const baseDate = shipDate || todayInToronto();
-    // Minimum markup is $10 inside Canada and $15 for international shipments.
-    const domesticShipment = isDomesticShipment(originCountry, destinationCountry);
+    // Minimum markup is $10 within Canada and the USA, and $15 for international shipments.
+    const lowerMinimum = hasLowerMinimumMarkup(originCountry, destinationCountry);
     // A rate without a currency cannot be priced honestly, and we never assume one. Drop it and say so in the log.
     const withCurrency = npRates.filter((r: any) => {
       const ok = String(r.currency ?? '').trim() !== '';
@@ -600,7 +600,7 @@ export const getRates = async (req: Request, res: Response, next: NextFunction) 
     // cost, is hidden and logged instead of being offered to a customer.
     const aboveCost = withCurrency.filter((r: any) => {
       const cost = parseNpPrice(r.total_price);
-      const charge = shippingCharge(cost, domesticShipment);
+      const charge = shippingCharge(cost, lowerMinimum);
       const ok = Number.isFinite(cost) && Number.isFinite(charge) && charge >= cost;
       if (!ok) logger.error(`Rate ${r.service_code} (${r.service_name}) hidden: charge ${charge} is below NetParcel cost ${cost}.`);
       return ok;
@@ -619,7 +619,7 @@ export const getRates = async (req: Request, res: Response, next: NextFunction) 
         carrierName: r.service_name.split(' ')[0],
         serviceCode: r.service_code,
         serviceName: r.service_name,
-        totalCharge: shippingCharge(parseNpPrice(r.total_price), domesticShipment),
+        totalCharge: shippingCharge(parseNpPrice(r.total_price), lowerMinimum),
         tariffPrice: parseNpPrice(r.tarriff_price || r.tariff_price || 0),
         currency: String(r.currency).trim().toUpperCase(),
         transitDays,

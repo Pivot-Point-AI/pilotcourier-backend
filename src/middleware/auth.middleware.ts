@@ -72,6 +72,24 @@ export const requireAdmin = async (req: Request, res: Response, next: NextFuncti
   }
 };
 
+/** Only the account named in STRIPE_KEY_OWNER_EMAIL may change the Stripe key. Not set = nobody can. */
+export const isStripeKeyOwner = async (userId: string): Promise<boolean> => {
+  const owner = String(process.env.STRIPE_KEY_OWNER_EMAIL || '').trim().toLowerCase();
+  if (!owner) return false;
+  const account: any = await User.findById(userId).select('email').lean();
+  return String(account?.email || '').trim().toLowerCase() === owner;
+};
+
+/** Use after requireAdmin. */
+export const requireStripeKeyOwner = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    if (await isStripeKeyOwner((req as any).user.userId)) return next();
+    res.status(403).json({ success: false, message: 'Only the owner can change the Stripe key.' });
+  } catch (error) {
+    next(error);
+  }
+};
+
 const ID_IN_PATH = /\/([a-f\d]{24})(?=\/|$)/i;
 
 /**

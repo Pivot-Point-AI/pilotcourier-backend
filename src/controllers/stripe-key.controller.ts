@@ -1,5 +1,14 @@
 import { Request, Response, NextFunction } from 'express';
+import { isStripeKeyOwner } from '../middleware/auth.middleware';
 import { checker, saveStripeKey } from '../services/stripe-key.service';
+
+// GET /api/admin/stripe-key/access
+// Tells the admin site whether to show the page to this admin. Says nothing about the key itself.
+export const getStripeKeyAccess = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    res.json({ success: true, allowed: await isStripeKeyOwner((req as any).user.userId) });
+  } catch (error) { next(error); }
+};
 
 // POST /api/admin/stripe-key
 // Write-only: the key goes in and never comes back out. There is deliberately no route to read it.

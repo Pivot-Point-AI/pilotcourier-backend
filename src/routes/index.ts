@@ -29,7 +29,7 @@ import {
 } from '../controllers/shipment.controller';
 import { getPublicConfig } from '../controllers/config.controller';
 import { createStripeIntent, stripeWebhook, createPayPalOrder, capturePayPalOrder } from '../controllers/payment.controller';
-import { updateStripeKey } from '../controllers/stripe-key.controller';
+import { getStripeKeyAccess, updateStripeKey } from '../controllers/stripe-key.controller';
 import { getPaymentHistory } from '../controllers/payment-history.controller';
 import { requireSavedCards, getSavedCardsConfig, createCardSetup, getSavedCards, setDefaultCard, paySavedCard } from '../controllers/saved-cards.controller';
 import {
@@ -39,7 +39,7 @@ import {
 import {
   adminLogin, adminVerifyCode, adminSetupStart, adminSetupConfirm, adminMe, adminChangePassword,
 } from '../controllers/admin-auth.controller';
-import { authenticate, optionalAuth, requireAdmin, auditAdmin, auditAdminActions } from '../middleware/auth.middleware';
+import { authenticate, optionalAuth, requireAdmin, requireStripeKeyOwner, auditAdmin, auditAdminActions } from '../middleware/auth.middleware';
 
 const router = Router();
 
@@ -223,8 +223,9 @@ router.post('/payments/stripe/pay-saved', authenticate, requireSavedCards, payme
 // Every change an admin makes, and every refused attempt, is recorded (see AdminAudit).
 router.use('/admin', auditAdmin);
 router.get('/admin/audit', authenticate, requireAdmin, getAuditLog);
-// Write-only: the Stripe secret key can be replaced here but never read back.
-router.post('/admin/stripe-key', authenticate, requireAdmin, stripeKeyLimiter, updateStripeKey);
+// Write-only: the Stripe secret key can be replaced here (by the owner only) but never read back.
+router.get('/admin/stripe-key/access', authenticate, requireAdmin, getStripeKeyAccess);
+router.post('/admin/stripe-key', authenticate, requireAdmin, requireStripeKeyOwner, stripeKeyLimiter, updateStripeKey);
 router.get('/admin/dashboard', authenticate, requireAdmin, getDashboardStats);
 router.get('/admin/shipments', authenticate, requireAdmin, getAllShipments);
 router.get('/admin/shipments/unclaimed', authenticate, requireAdmin, getUnclaimedShipments);

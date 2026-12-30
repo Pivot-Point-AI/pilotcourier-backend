@@ -5,6 +5,7 @@ process.env.JWT_SECRET = 'test-only-jwt-secret-not-used-anywhere-else-0123456789
 process.env.STRIPE_SECRET_KEY = 'sk_test_fromenvironment';
 process.env.VERCEL = '1';
 delete process.env.LIVE_BOOKINGS_ENABLED;
+process.env.STRIPE_KEY_OWNER_EMAIL = 'Owner@example.test';
 const logger = require('../dist/utils/logger').default;
 const express = require('express');
 const jwt = require('jsonwebtoken');
@@ -20,7 +21,7 @@ const KEY = 'sk_test_' + 'FakeKeyForTests0123456789';
 const adminId = '507f1f77bcf86cd799439011';
 const originals = [];
 function stub(o, k, fn) { originals.push([o, k, o[k]]); o[k] = fn; }
-let server, base, role, stored, audits, logs, checks, verdict;
+let server, base, role, email, stored, audits, logs, checks, verdict;
 
 before(async () => {
   const app = express(); app.use(express.json()); app.use('/api', routes);
@@ -30,9 +31,9 @@ before(async () => {
 });
 after(() => server.close());
 beforeEach(() => {
-  role = 'admin'; stored = null; audits = []; logs = []; checks = []; verdict = 'ok';
+  role = 'admin'; email = 'owner@example.test'; stored = null; audits = []; logs = []; checks = []; verdict = 'ok';
   stripe._setApiKey('sk_test_fromenvironment');
-  stub(User, 'findById', () => ({ select: () => ({ lean: async () => ({ role, isActive: true }) }) }));
+  stub(User, 'findById', () => ({ select: () => ({ lean: async () => ({ role, email, isActive: true }) }) }));
   stub(AdminAudit, 'create', async (e) => { audits.push(e); });
   stub(SecretSetting, 'updateOne', async (_q, u) => { stored = u.$set; });
   stub(SecretSetting, 'findOne', () => ({ select: () => ({ lean: async () => stored }) }));
@@ -81,6 +82,20 @@ test('only an admin can save, and the key cannot be read', async () => {
   assert.equal(stored, null); assert.equal(checks.length, 0);
   role = 'admin';
   assert.equal((await fetch(base + '/admin/stripe-key', { headers: { Authorization: `Bearer ${token()}` } })).status, 404);
+});
+
+test('only the owner login can save; other admins are refused and the page is hidden from them', async () => {
+  const access = async () => (await fetch(base + '/admin/stripe-key/access', { headers: { Authorization: `Bearer ${token()}` } })).json();
+  assert.deepEqual(await access(), { success: true, allowed: true });
+  email = 'other-admin@example.test';
+  assert.equal((await post({ key: KEY })).status, 403);
+  assert.deepEqual(await access(), { success: true, allowed: false });
+  email = 'owner@example.test';
+  const saved = process.env.STRIPE_KEY_OWNER_EMAIL;
+  delete process.env.STRIPE_KEY_OWNER_EMAIL; // not set: nobody
+  try { assert.equal((await post({ key: KEY })).status, 403); assert.equal((await access()).allowed, false); }
+  finally { process.env.STRIPE_KEY_OWNER_EMAIL = saved; }
+  assert.equal(stored, null); assert.equal(checks.length, 0);
 });
 
 test('a wrong value changes nothing and is not repeated in the answer', async () => {
