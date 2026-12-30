@@ -436,5 +436,5 @@ test('when the provider refuses an automatic refund, the booking stays cancelled
  assert.equal(calls.released.length,1);assert.deepEqual(calls.released[0],{$unset:{'payment.refundId':''}});assert.equal(calls.alerts.length,1);
 });
 test('the Terms describe the automatic same-day refund',()=>{
- const t=fs.readFileSync('../frontend/src/app/terms/page.tsx','utf8');assert.match(t,/paid automatically when you cancel/);assert.doesNotMatch(t,/All refunds are reviewed and processed manually/);
+ const t=fs.readFileSync('../frontend/src/app/terms/page.tsx','utf8');assert.match(t,/The refund is paid after the carrier confirms the label was never scanned or used\./);assert.doesNotMatch(t,/paid automatically when you cancel/);assert.doesNotMatch(t,/All refunds are reviewed and processed manually/);
 });

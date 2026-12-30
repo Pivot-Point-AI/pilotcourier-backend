@@ -3,11 +3,11 @@ import logger from '../utils/logger';
 import { COMPANY_EMAIL, CANCELLATION_DISPATCH_FEE } from '../utils/company';
 import { siteUrl } from '../utils/site-url';
 
-/** Transit in business days only, never a delivery date. A count worked out from calendar dates is not shown. */
+/** Transit in working days only, never a delivery date. A count worked out from calendar dates is not shown. */
 const transitText = (rate: any): string => {
   const days = Number(rate?.transitDays);
   if (!(days > 0) || rate?.transitDaysUnit === 'calendar') return 'Not provided by carrier';
-  return `${days} business day${days === 1 ? '' : 's'}`;
+  return `${days} working day${days === 1 ? '' : 's'}`;
 };
 
 interface EmailOptions {

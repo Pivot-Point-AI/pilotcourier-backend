@@ -115,7 +115,7 @@ test('missing transit time is never invented and a same-day placeholder arrival 
   assert.equal(by('placeholder').estimatedDelivery, '', 'a placeholder date is hidden, never replaced by a computed one');
   assert.equal(by('real').isFastest, true);
   assert.equal(frontend.exports.formatTransit(null), null);
-  assert.equal(frontend.exports.formatTransit(1), '1 business day');
+  assert.equal(frontend.exports.formatTransit(1), '1 working day');
 });
 
 const pickupQuoteBody = { originPostal: 'M5V3A8', destinationPostal: 'V6B1A1', originCity: 'Toronto', destinationCity: 'Vancouver', packages: [parcel], pickupMethod: 'schedule_pickup' };

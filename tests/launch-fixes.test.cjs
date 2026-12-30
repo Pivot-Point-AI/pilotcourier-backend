@@ -173,7 +173,7 @@ test('customer text is escaped in every email, and the tracking link is encoded'
   assert.ok(!/Refund Processing/.test(sent[3].html));
 });
 
-test('email links never point at a local machine, and the confirmation shows business days, not a date', async () => {
+test('email links never point at a local machine, and the confirmation shows working days, not a date', async () => {
   const sent = [];
   stub(emailService.transporter, 'sendMail', async (m) => { sent.push(m); });
   const s = {shipmentNumber: 'PC-1', trackingNumber: 'T1', shipper: {city: 'Toronto', province: 'ON'}, recipient: {city: 'Calgary', province: 'AB'},
@@ -188,7 +188,7 @@ test('email links never point at a local machine, and the confirmation shows bus
     assert.ok(!m.html.includes('localhost'), m.subject);
     assert.match(m.html, /href="https:\/\/www\.pilotcourier\.com/);
   }
-  assert.match(sent[0].html, /3 business days/);
+  assert.match(sent[0].html, /3 working days/);
   assert.ok(!sent[0].html.includes('2026-09-30'), 'no delivery date');
   await emailService.sendBookingConfirmation('a@example.com', {...s, selectedRate: {...s.selectedRate, transitDaysUnit: 'calendar'}});
   assert.match(sent[2].html, /Not provided by carrier/);
